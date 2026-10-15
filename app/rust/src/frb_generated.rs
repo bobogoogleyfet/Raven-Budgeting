@@ -38,7 +38,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.12.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 325811537;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1614814778;
 
 // Section: executor
 
@@ -1265,6 +1265,41 @@ fn wire__crate__api__db__open_database_impl(
                     (move || async move {
                         let output_ok =
                             crate::api::db::open_database(api_app_data_dir, api_demo).await?;
+                        Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__sync__peers_never_sent_to_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "peers_never_sent_to",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, String>(
+                    (move || async move {
+                        let output_ok = crate::api::sync::peers_never_sent_to().await?;
                         Ok(output_ok)
                     })()
                     .await,
@@ -2722,20 +2757,21 @@ fn pde_ffi_dispatcher_primary_impl(
             wire__crate__api__sync__normalise_relay_phrase_impl(port, ptr, rust_vec_len, data_len)
         }
         33 => wire__crate__api__db__open_database_impl(port, ptr, rust_vec_len, data_len),
-        34 => wire__crate__api__entry__preview_subtotals_impl(port, ptr, rust_vec_len, data_len),
-        35 => wire__crate__api__entry__rate_release_impl(port, ptr, rust_vec_len, data_len),
-        36 => wire__crate__api__budget__record_contribution_impl(port, ptr, rust_vec_len, data_len),
-        37 => wire__crate__api__rates__refresh_rates_impl(port, ptr, rust_vec_len, data_len),
-        38 => wire__crate__api__sync__relay_credentials_impl(port, ptr, rust_vec_len, data_len),
-        39 => wire__crate__api__sync__relay_sync_impl(port, ptr, rust_vec_len, data_len),
-        40 => wire__crate__api__entry__save_subtotals_impl(port, ptr, rust_vec_len, data_len),
-        41 => wire__crate__api__budget__set_budget_impl(port, ptr, rust_vec_len, data_len),
-        42 => wire__crate__api__entry__set_home_location_impl(port, ptr, rust_vec_len, data_len),
-        43 => wire__crate__api__sync__set_lan_sync_impl(port, ptr, rust_vec_len, data_len),
-        44 => wire__crate__api__sync__set_relay_sync_impl(port, ptr, rust_vec_len, data_len),
-        45 => wire__crate__api__sync__sync_status_impl(port, ptr, rust_vec_len, data_len),
-        46 => wire__crate__api__sync__this_device_impl(port, ptr, rust_vec_len, data_len),
-        48 => wire__crate__api__transactions__transaction_totals_impl(
+        34 => wire__crate__api__sync__peers_never_sent_to_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__api__entry__preview_subtotals_impl(port, ptr, rust_vec_len, data_len),
+        36 => wire__crate__api__entry__rate_release_impl(port, ptr, rust_vec_len, data_len),
+        37 => wire__crate__api__budget__record_contribution_impl(port, ptr, rust_vec_len, data_len),
+        38 => wire__crate__api__rates__refresh_rates_impl(port, ptr, rust_vec_len, data_len),
+        39 => wire__crate__api__sync__relay_credentials_impl(port, ptr, rust_vec_len, data_len),
+        40 => wire__crate__api__sync__relay_sync_impl(port, ptr, rust_vec_len, data_len),
+        41 => wire__crate__api__entry__save_subtotals_impl(port, ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__budget__set_budget_impl(port, ptr, rust_vec_len, data_len),
+        43 => wire__crate__api__entry__set_home_location_impl(port, ptr, rust_vec_len, data_len),
+        44 => wire__crate__api__sync__set_lan_sync_impl(port, ptr, rust_vec_len, data_len),
+        45 => wire__crate__api__sync__set_relay_sync_impl(port, ptr, rust_vec_len, data_len),
+        46 => wire__crate__api__sync__sync_status_impl(port, ptr, rust_vec_len, data_len),
+        47 => wire__crate__api__sync__this_device_impl(port, ptr, rust_vec_len, data_len),
+        49 => wire__crate__api__transactions__transaction_totals_impl(
             port,
             ptr,
             rust_vec_len,
@@ -2753,7 +2789,7 @@ fn pde_ffi_dispatcher_sync_impl(
 ) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        47 => wire__crate__api__entry__total_of_impl(ptr, rust_vec_len, data_len),
+        48 => wire__crate__api__entry__total_of_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

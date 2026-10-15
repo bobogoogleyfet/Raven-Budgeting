@@ -117,3 +117,51 @@ fn an_empty_phrase_is_refused_even_when_there_is_something_to_seal() {
     categories::create_group(&phone, "Pantry").expect("create");
     assert!(sync_service::export_file_if_changed(&phone, &laptop_id, "", 2_000).is_err());
 }
+
+#[test]
+fn a_joiner_owes_its_introduction_until_one_has_been_delivered() {
+    // A relay push skips peers with nothing new, except one this device has
+    // never delivered anything to: that bundle is the introduction. It is
+    // usually empty, so delivering it has to be recordable anyway, or the
+    // joiner would re-send it on every push until it first changed something.
+    let laptop = seeded_db();
+    let phone = seeded_db();
+    let invite = sync_service::export_for_new_device(&laptop, PHRASE, 1_000).expect("invite");
+    sync_service::join_file(&phone, &invite, PHRASE, 1_100).expect("join");
+    let laptop_id = sync_service::this_device(&laptop).expect("id");
+
+    assert_eq!(
+        sync_service::peers_never_sent_to(&phone).expect("owed"),
+        vec![laptop_id.clone()]
+    );
+
+    // Built and not yet delivered: still owed.
+    let hello = sync_service::export_file(&phone, &laptop_id, PHRASE, 1_200).expect("export");
+    assert_eq!(
+        sync_service::peers_never_sent_to(&phone).expect("owed"),
+        vec![laptop_id.clone()]
+    );
+
+    sync_service::import_file(&laptop, &hello, PHRASE, 1_300).expect("import");
+    sync_service::mark_delivered(&phone, &laptop_id, PHRASE, &hello).expect("mark");
+    assert!(
+        sync_service::peers_never_sent_to(&phone)
+            .expect("owed")
+            .is_empty()
+    );
+    // And the empty introduction moved nothing it should not have: a change
+    // made afterwards is still news.
+    categories::create_group(&phone, "Pantry").expect("create");
+    assert!(
+        sync_service::export_file_if_changed(&phone, &laptop_id, PHRASE, 2_000)
+            .expect("export")
+            .is_some()
+    );
+    // The inviter learned of the joiner from the introduction, and records
+    // what the joiner acknowledged having, so it owes nothing either.
+    assert!(
+        sync_service::peers_never_sent_to(&laptop)
+            .expect("owed")
+            .is_empty()
+    );
+}

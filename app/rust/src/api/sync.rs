@@ -151,6 +151,20 @@ pub async fn export_bundle_if_changed(
     sync_service::export_file_if_changed(&db, &peer, &phrase, now_millis()).map_err(to_message)
 }
 
+/// The peers this device has never delivered a bundle to.
+///
+/// A relay push sends a peer listed here a bundle through [`export_bundle`]
+/// even when there is nothing in it, rather than skipping it through
+/// [`export_bundle_if_changed`]: the first bundle a device sends is what
+/// introduces it (`docs/relay.md`, "Joining"), and one that was lost has to
+/// be sent again rather than waiting for the next change made here. A peer
+/// leaves the list once [`mark_delivered`] has recorded a bundle to it, an
+/// empty one included.
+pub async fn peers_never_sent_to() -> Result<Vec<String>, String> {
+    let db = db::locked()?;
+    sync_service::peers_never_sent_to(&db).map_err(to_message)
+}
+
 /// Where a sync group's bundles wait on a relay, and the right to read them.
 ///
 /// Both come from the pairing phrase (`docs/relay.md`), worked out here so

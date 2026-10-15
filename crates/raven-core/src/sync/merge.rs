@@ -143,8 +143,26 @@ fn seen_from_each(db: &Db) -> Result<std::collections::BTreeMap<DeviceId, Hlc>> 
 /// reached the other device must not advance the mark, or the things in it
 /// would never be sent again. The caller marks it once the file is somewhere
 /// the peer can actually read.
+///
+/// A bundle with no changes in it moves nothing forward, with one exception:
+/// the first one a peer is ever sent. Its delivery is recorded as having sent
+/// everything through the moment it was written — true, since it was empty
+/// only because there was nothing that peer had not been sent — so that
+/// "this device has delivered something to that one" can be read back. A
+/// device that joined through a relay keeps re-sending its introduction until
+/// that is so (see [`peers_never_sent_to`]), and without this an introduction
+/// with nothing in it would be re-sent on every push until the joiner first
+/// changed something.
 pub fn mark_sent(db: &Db, peer: &str, bundle: &Bundle) -> Result<()> {
     let Some(high) = bundle.changes.iter().map(|c| c.hlc.to_string()).max() else {
+        db.conn().execute(
+            "INSERT INTO sync_peer (device, sent_through, synced_at)
+             VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+             ON CONFLICT (device) DO UPDATE
+                 SET sent_through = COALESCE(sent_through, excluded.sent_through),
+                     synced_at    = excluded.synced_at",
+            rusqlite::params![peer, bundle.at.to_string()],
+        )?;
         return Ok(());
     };
     db.conn().execute(
@@ -339,6 +357,22 @@ pub fn peers(db: &Db) -> Result<Vec<DeviceId>> {
     let mut stmt = db
         .conn()
         .prepare("SELECT device FROM sync_peer ORDER BY device")?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// The devices this one knows of but has never recorded a delivery to.
+///
+/// Usually empty. A device that has just joined has its inviter here until
+/// its first bundle back — the introduction — has reached it; until then the
+/// inviter does not know it exists, so that bundle is worth sending even
+/// with nothing in it, and worth sending again if it was lost.
+pub fn peers_never_sent_to(db: &Db) -> Result<Vec<DeviceId>> {
+    let mut stmt = db
+        .conn()
+        .prepare("SELECT device FROM sync_peer WHERE sent_through IS NULL ORDER BY device")?;
     let rows = stmt
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;

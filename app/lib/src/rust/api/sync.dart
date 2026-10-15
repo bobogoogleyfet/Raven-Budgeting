@@ -55,6 +55,18 @@ Future<Uint8List?> exportBundleIfChanged({
   phrase: phrase,
 );
 
+/// The peers this device has never delivered a bundle to.
+///
+/// A relay push sends a peer listed here a bundle through [`export_bundle`]
+/// even when there is nothing in it, rather than skipping it through
+/// [`export_bundle_if_changed`]: the first bundle a device sends is what
+/// introduces it (`docs/relay.md`, "Joining"), and one that was lost has to
+/// be sent again rather than waiting for the next change made here. A peer
+/// leaves the list once [`mark_delivered`] has recorded a bundle to it, an
+/// empty one included.
+Future<List<String>> peersNeverSentTo() =>
+    RustLib.instance.api.crateApiSyncPeersNeverSentTo();
+
 /// The relay mailbox and token a pairing phrase names.
 ///
 /// Slow on purpose — it is the same Argon2id the bundle key uses — so the

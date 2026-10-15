@@ -115,6 +115,14 @@ pub fn known_peers(db: &Db) -> Result<Vec<String>> {
     merge::peers(db)
 }
 
+/// The peers this device has never delivered a bundle to.
+///
+/// For a transport that skips empty bundles: a peer listed here gets one
+/// anyway, because the first bundle a device sends is what introduces it.
+pub fn peers_never_sent_to(db: &Db) -> Result<Vec<String>> {
+    merge::peers_never_sent_to(db)
+}
+
 /// The peer to use when the caller did not name one.
 ///
 /// With exactly one known peer there is no ambiguity and asking would be
