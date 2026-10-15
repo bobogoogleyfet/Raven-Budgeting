@@ -33,3 +33,13 @@
 # as a submodule gitlink — which clones as an empty directory and makes
 # `git submodule status` fail on a mapping that was never intended to exist.
 /.claude/worktrees/
+
+# The sync relay. Dependencies and Wrangler's local state, and anything that
+# could hold a Cloudflare credential or secret: the repository is public, and
+# deploys use `wrangler login`'s credentials from the home directory instead.
+/relay/node_modules/
+/relay/.wrangler/
+.wrangler/
+/relay/.dev.vars
+/relay/.dev.vars.*
+/relay/.env*

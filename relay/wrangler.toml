@@ -1,0 +1,17 @@
+name = "raven-relay"
+main = "src/index.ts"
+compatibility_date = "2026-10-01"
+
+# Empty means any origin. A comma-separated list ("https://a.example,https://b.example")
+# limits browsers to those; see README.md.
+[vars]
+ALLOWED_ORIGINS = ""
+
+# One object per mailbox. SQLite-backed, which is what the free plan offers.
+[[durable_objects.bindings]]
+name = "MAILBOX"
+class_name = "Mailbox"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Mailbox"]
