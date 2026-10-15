@@ -425,3 +425,28 @@ pub const RESTRICT: std::ffi::c_int = rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER;
 pub const UNIQUE: std::ffi::c_int = rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE;
 /// A trigger called `RAISE(ABORT, …)`.
 pub const TRIGGER: std::ffi::c_int = rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER;
+
+/// The wall clock when this test binary first asked, in milliseconds since the
+/// epoch.
+pub fn wall_clock() -> u64 {
+    static START: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *START.get_or_init(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| u64::try_from(d.as_millis()).expect("fits"))
+            .expect("a clock after 1970")
+    })
+}
+
+/// The "now" a sync step passes: an hour behind [`wall_clock`], plus `offset`.
+///
+/// Sync tests used to pass small made-up readings (`1_000`). That stopped
+/// being harmless when import began refusing anything dated more than a day
+/// past the caller's clock: the change-log triggers stamp local edits with
+/// the real time, so a bundle of them read against `1_000` is fifty-odd years
+/// in the future. An hour behind keeps what those readings did — the real
+/// clock the triggers read, not the reading passed in, decides the order of
+/// edits — while everything stamped stays well inside the day allowed.
+pub fn at(offset: u64) -> u64 {
+    wall_clock() - 60 * 60 * 1000 + offset
+}

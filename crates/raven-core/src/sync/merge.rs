@@ -19,6 +19,27 @@
 //! worse, it would outrank the original it came from. Every apply therefore
 //! rewrites the log entry with the timestamp the change arrived carrying. The
 //! entity's recorded version stays the version the peer wrote.
+//!
+//! # A bundle is applied whole or not at all
+//!
+//! [`import`] runs in one SQLite transaction. Applied change by change, a
+//! bundle whose fortieth change the schema refused left the first thirty-nine
+//! in place, the clock and the watermarks moved, and nothing recording that
+//! the rest were missing — and the bundle, which a relay keeps until it is
+//! applied, would then be retried against a database it had half changed.
+//!
+//! # What an import refuses
+//!
+//! A bundle, or any timestamp in it, dated more than [`MAX_AHEAD_MILLIS`] past
+//! the caller's wall clock is refused whole, before anything is touched. The
+//! clock is the reason. Receiving folds the bundle's time into this device's
+//! [`Hlc`], which never goes backwards, so one bundle stamped in the year 3000
+//! — a phone whose clock was set wrong, a bug, somebody holding the phrase —
+//! would put every device that saw it in the year 3000 for good, and its own
+//! change log would outrank every honest edit made anywhere until then. A
+//! bundle dated `u64::MAX` pinned the clock at `(i64::MAX, u32::MAX)`, where
+//! it could not even count. A day is far more than honest clocks disagree by,
+//! and far less than lets a wrong one do lasting harm.
 
 use crate::db::Db;
 use crate::error::{CoreError, Result};
@@ -27,6 +48,15 @@ use super::bundle::{Bundle, Change};
 use super::entity::{self, MissingRef};
 use super::hlc::Hlc;
 use super::{device, hlc::DeviceId};
+
+/// How far past the caller's wall clock a bundle, or anything in it, may be
+/// dated before it is refused: a day.
+///
+/// Comfortably more than honest clocks disagree by — time zones do not come
+/// into it, since these are milliseconds since the epoch — and small enough
+/// that a clock set wrong cannot drag its peers anywhere they will not have
+/// caught up with by tomorrow. See *What an import refuses*.
+pub const MAX_AHEAD_MILLIS: u64 = 24 * 60 * 60 * 1000;
 
 /// What applying a bundle did.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -179,6 +209,54 @@ pub fn import(db: &Db, bundle: &Bundle, now_millis: u64) -> Result<Applied> {
             ..Applied::default()
         });
     }
+    refuse_from_the_future(bundle, &ours, now_millis)?;
+    // One transaction, so a change the schema refuses part-way through takes
+    // every change before it with it, along with the clock and the watermarks.
+    db.with_tx(|_| apply(db, bundle, &ours, now_millis))
+}
+
+/// Refuse a bundle dated more than [`MAX_AHEAD_MILLIS`] past `now_millis`, or
+/// past what the clock can store at all.
+///
+/// Every timestamp the import would act on is checked, not only the bundle's.
+/// A change's own time goes into the change log and outranks every later edit
+/// made anywhere; our entry in `seen` moves what we count as sent to them, so
+/// a far-future one there would stop this device sending that peer anything
+/// ever again.
+fn refuse_from_the_future(bundle: &Bundle, ours: &str, now_millis: u64) -> Result<()> {
+    // The clock is kept in SQLite's INTEGER, a signed 64-bit number; a reading
+    // past that cannot be stored, only clamped — which is how a clock got
+    // stuck at the top.
+    let ceiling = i64::MAX.unsigned_abs();
+    let limit = now_millis.saturating_add(MAX_AHEAD_MILLIS).min(ceiling);
+    let latest = std::iter::once(&bundle.at)
+        .chain(bundle.changes.iter().map(|c| &c.hlc))
+        .chain(bundle.seen.get(ours))
+        .map(|hlc| hlc.millis)
+        .max()
+        .unwrap_or(0);
+    if latest <= limit {
+        return Ok(());
+    }
+    let hours = latest.saturating_sub(now_millis) / (60 * 60 * 1000);
+    let ahead = if hours < 48 {
+        format!("{hours} hours")
+    } else if hours < 24 * 365 * 100 {
+        format!("{} days", hours / 24)
+    } else {
+        "more than a century".to_string()
+    };
+    Err(CoreError::Invalid(format!(
+        "this sync file is dated {ahead} ahead of this device's clock, so nothing in it was \
+         applied. A bundle more than a day ahead is refused whole: taking it would drag this \
+         device's clock forward with it, and every device it syncs with after that. Check the \
+         date and time on the device that wrote it ({}) and on this one, then sync again.",
+        bundle.from
+    )))
+}
+
+/// The body of [`import`] and [`join`], inside the caller's transaction.
+fn apply(db: &Db, bundle: &Bundle, ours: &str, now_millis: u64) -> Result<Applied> {
     // Before anything is applied, so every edit this device makes afterwards
     // sorts after everything in the bundle.
     device::observe(db, &bundle.at, now_millis)?;
@@ -192,7 +270,7 @@ pub fn import(db: &Db, bundle: &Bundle, now_millis: u64) -> Result<Applied> {
     // never learned who read it, and without the acknowledgement every
     // correction the joiner made would look like a disagreement with a
     // version it had in fact been given.
-    let acknowledged = bundle.seen.get(&ours).map(ToString::to_string);
+    let acknowledged = bundle.seen.get(ours).map(ToString::to_string);
     let they_had_seen = std::cmp::max(
         watermark(db, &bundle.from, "sent_through")?,
         acknowledged.clone(),
@@ -220,7 +298,7 @@ pub fn import(db: &Db, bundle: &Bundle, now_millis: u64) -> Result<Applied> {
 
             let we_changed_it_since = local
                 .as_deref()
-                .is_some_and(|l| l.ends_with(&ours) && Some(l) > they_had_seen.as_deref());
+                .is_some_and(|l| l.ends_with(ours) && Some(l) > they_had_seen.as_deref());
 
             match local.as_deref() {
                 // Newer here already. Their version loses — and is kept, if
@@ -417,7 +495,8 @@ pub fn join(db: &Db, bundle: &Bundle, now_millis: u64) -> Result<Applied> {
     // A device's own file carries nothing it does not already have, and
     // [`import`] takes nothing from one — so joining from it would throw this
     // device's records away and put nothing in their place.
-    if bundle.from == device::id(db)? {
+    let ours = device::id(db)?;
+    if bundle.from == ours {
         return Err(CoreError::Invalid(
             "this file was written by this device, so it holds nothing to join; \
              use a file made on the device whose records you want"
@@ -437,6 +516,9 @@ pub fn join(db: &Db, bundle: &Bundle, now_millis: u64) -> Result<Applied> {
             bundle.from
         )));
     }
+    // Also before anything is thrown away: a joiner takes on the inviter's
+    // clock along with its books.
+    refuse_from_the_future(bundle, &ours, now_millis)?;
 
     // The three rows the schema will not let go of, and the group they live
     // in. `trg_category_system_no_delete` protects Uncategorized, Transfer and
@@ -506,6 +588,6 @@ pub fn join(db: &Db, bundle: &Bundle, now_millis: u64) -> Result<Applied> {
         // halfway through — a row the schema refuses, a disk that filled —
         // left the device with its own records gone and only part of the
         // other device's in their place, and nothing to undo it with.
-        import(db, bundle, now_millis)
+        apply(db, bundle, &ours, now_millis)
     })
 }

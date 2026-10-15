@@ -14,7 +14,8 @@ mod common;
 use std::path::Path;
 
 use common::{
-    amounts, assert_clean, cat, count, day, location, m, merchant, raw, seeded_db, split, txn, ym,
+    amounts, assert_clean, at, cat, count, day, location, m, merchant, raw, seeded_db, split, txn,
+    ym,
 };
 use raven_core::Db;
 use raven_core::domain::budget_calc::Period;
@@ -236,9 +237,9 @@ fn a_device_joining_an_upgraded_database_receives_the_whole_ledger() {
     location(&desk, "Provo", 72_500);
 
     let browser = seeded_db();
-    let file = over_the_wire(&merge::export_everything(&desk, 1_000).expect("export"));
+    let file = over_the_wire(&merge::export_everything(&desk, at(1_000)).expect("export"));
     assert_eq!(file.complete, Some(true));
-    let applied = merge::join(&browser, &file, 1_000).expect("join");
+    let applied = merge::join(&browser, &file, at(1_000)).expect("join");
 
     assert!(applied.deferred.is_empty(), "{:?}", applied.deferred);
     assert_eq!(applied.conflicts, 0);
@@ -293,8 +294,8 @@ fn a_pair_already_syncing_exchanges_nothing_new_and_disagrees_about_nothing() {
         // ways, so each has a watermark for the other.
         location(&desk, "Provo", 72_500);
         merchant(&phone, "Neighbourhood garage sale");
-        assert_eq!(sync(&phone, &desk, 1_000).0, 1);
-        assert_eq!(sync(&desk, &phone, 2_000).0, 1);
+        assert_eq!(sync(&phone, &desk, at(1_000)).0, 1);
+        assert_eq!(sync(&desk, &phone, at(2_000)).0, 1);
         assert_eq!(contents(&desk), contents(&phone));
         raw(&desk)
             .execute_batch("PRAGMA user_version = 8")
@@ -310,10 +311,10 @@ fn a_pair_already_syncing_exchanges_nothing_new_and_disagrees_about_nothing() {
     let before = contents(&desk);
     assert_eq!(before, contents(&phone));
 
-    let (sent, applied) = sync(&desk, &phone, 3_000);
+    let (sent, applied) = sync(&desk, &phone, at(3_000));
     assert_eq!(sent, 0, "nothing the phone does not already have");
     assert_eq!((applied.applied, applied.conflicts), (0, 0));
-    let (sent, applied) = sync(&phone, &desk, 4_000);
+    let (sent, applied) = sync(&phone, &desk, at(4_000));
     assert_eq!(sent, 0, "nothing the desktop does not already have");
     assert_eq!((applied.applied, applied.conflicts), (0, 0));
     assert_eq!(contents(&desk), before);
@@ -333,8 +334,8 @@ fn a_pair_already_syncing_exchanges_nothing_new_and_disagrees_about_nothing() {
             [],
         )
         .expect("edit on the desktop");
-    let (_, to_desk) = sync(&phone, &desk, 5_000);
-    let (_, to_phone) = sync(&desk, &phone, 6_000);
+    let (_, to_desk) = sync(&phone, &desk, at(5_000));
+    let (_, to_phone) = sync(&desk, &phone, at(6_000));
     assert_eq!((to_desk.applied, to_desk.conflicts), (1, 0));
     assert_eq!((to_phone.applied, to_phone.conflicts), (1, 0));
     assert_eq!(contents(&desk), contents(&phone));
@@ -371,7 +372,7 @@ fn a_copy_that_never_sent_anything_offers_its_backfill_harmlessly() {
     let phone = Db::open(&phone_path).expect("phone, migrating");
     let before = contents(&desk);
 
-    let (sent, applied) = sync(&phone, &desk, 1_000);
+    let (sent, applied) = sync(&phone, &desk, at(1_000));
     assert!(sent > 0, "the backfill is offered");
     assert_eq!((applied.applied, applied.conflicts), (0, 0));
     assert!(applied.deferred.is_empty(), "{:?}", applied.deferred);
@@ -379,7 +380,7 @@ fn a_copy_that_never_sent_anything_offers_its_backfill_harmlessly() {
     assert_eq!(open_conflicts(&desk), 0);
 
     // And the other way, for the same reason.
-    let (_, applied) = sync(&desk, &phone, 2_000);
+    let (_, applied) = sync(&desk, &phone, at(2_000));
     assert_eq!((applied.applied, applied.conflicts), (0, 0));
     assert_eq!(contents(&phone), before);
     assert_eq!(open_conflicts(&phone), 0);
@@ -396,8 +397,8 @@ fn a_device_that_joined_from_a_file_corrects_what_it_was_given_without_a_disagre
     let browser = seeded_db();
     merge::join(
         &browser,
-        &over_the_wire(&merge::export_everything(&desk, 1_000).expect("export")),
-        1_000,
+        &over_the_wire(&merge::export_everything(&desk, at(1_000)).expect("export")),
+        at(1_000),
     )
     .expect("join");
 
@@ -407,7 +408,7 @@ fn a_device_that_joined_from_a_file_corrects_what_it_was_given_without_a_disagre
             [],
         )
         .expect("edit");
-    let (_, applied) = sync(&browser, &desk, 2_000);
+    let (_, applied) = sync(&browser, &desk, at(2_000));
     assert_eq!((applied.applied, applied.conflicts), (1, 0));
     assert_eq!(open_conflicts(&desk), 0);
     let notes: String = raw(&desk)
@@ -422,7 +423,7 @@ fn a_device_that_joined_from_a_file_corrects_what_it_was_given_without_a_disagre
     // And the acknowledgement stands in for the delivery nobody could record:
     // the desktop's next file does not hand the browser its copy again.
     let peer = device::id(&browser).expect("browser");
-    let next = merge::export(&desk, &peer, 3_000).expect("export");
+    let next = merge::export(&desk, &peer, at(3_000)).expect("export");
     assert!(next.changes.is_empty(), "{:?}", next.changes.len());
 }
 
@@ -434,16 +435,16 @@ fn joining_from_an_ordinary_exchange_file_is_refused_before_anything_is_lost() {
     // ledger.
     let desk = seeded_db();
     let phone = common::empty_db();
-    sync(&desk, &phone, 1_000);
+    sync(&desk, &phone, at(1_000));
     fill(&desk);
 
     let phone_id = device::id(&phone).expect("phone");
-    let for_the_phone = over_the_wire(&merge::export(&desk, &phone_id, 2_000).expect("export"));
+    let for_the_phone = over_the_wire(&merge::export(&desk, &phone_id, at(2_000)).expect("export"));
     assert_eq!(for_the_phone.complete, Some(false));
 
     let browser = seeded_db();
     let seed = table_counts(&browser);
-    let error = merge::join(&browser, &for_the_phone, 2_000).expect_err("refused");
+    let error = merge::join(&browser, &for_the_phone, at(2_000)).expect_err("refused");
     assert!(
         error.to_string().contains("file for a new device"),
         "{error}"
@@ -452,8 +453,8 @@ fn joining_from_an_ordinary_exchange_file_is_refused_before_anything_is_lost() {
     assert!(merge::can_join(&browser).expect("check").is_ok());
 
     // The file made for the purpose is accepted.
-    let whole = over_the_wire(&merge::export_everything(&desk, 3_000).expect("export"));
-    merge::join(&browser, &whole, 3_000).expect("join");
+    let whole = over_the_wire(&merge::export_everything(&desk, at(3_000)).expect("export"));
+    merge::join(&browser, &whole, at(3_000)).expect("join");
     assert_eq!(contents(&browser), contents(&desk));
 }
 
@@ -464,7 +465,7 @@ fn a_join_that_fails_partway_leaves_the_device_as_it_was() {
     // records nor the other's, so both have to be one transaction.
     let desk = seeded_db();
     fill(&desk);
-    let mut file = over_the_wire(&merge::export_everything(&desk, 1_000).expect("export"));
+    let mut file = over_the_wire(&merge::export_everything(&desk, at(1_000)).expect("export"));
     // A place with no name, which the schema refuses outright. Last in the
     // dependency order that matters here, so plenty is applied before it.
     let hlc = file.changes[0].hlc.clone();
@@ -480,7 +481,7 @@ fn a_join_that_fails_partway_leaves_the_device_as_it_was() {
 
     let browser = seeded_db();
     let before = contents(&browser);
-    merge::join(&browser, &file, 2_000).expect_err("the schema refuses the row");
+    merge::join(&browser, &file, at(2_000)).expect_err("the schema refuses the row");
 
     assert_eq!(
         contents(&browser),
@@ -502,7 +503,7 @@ fn a_change_sent_again_is_not_a_disagreement_with_what_was_done_after_it() {
     // the other version, so the two are sequential, not rivals.
     let laptop = seeded_db();
     let phone = common::empty_db();
-    sync(&laptop, &phone, 1_000);
+    sync(&laptop, &phone, at(1_000));
 
     let phone_id = device::id(&phone).expect("phone");
     raw(&laptop)
@@ -511,8 +512,8 @@ fn a_change_sent_again_is_not_a_disagreement_with_what_was_done_after_it() {
             [],
         )
         .expect("edit on the laptop");
-    let first = merge::export(&laptop, &phone_id, 2_000).expect("export");
-    merge::import(&phone, &over_the_wire(&first), 2_000).expect("import");
+    let first = merge::export(&laptop, &phone_id, at(2_000)).expect("export");
+    merge::import(&phone, &over_the_wire(&first), at(2_000)).expect("import");
     // Not marked as sent.
 
     raw(&phone)
@@ -521,8 +522,8 @@ fn a_change_sent_again_is_not_a_disagreement_with_what_was_done_after_it() {
             [],
         )
         .expect("edit on the phone, after seeing the laptop's");
-    let again = merge::export(&laptop, &phone_id, 3_000).expect("export");
-    let applied = merge::import(&phone, &over_the_wire(&again), 3_000).expect("import");
+    let again = merge::export(&laptop, &phone_id, at(3_000)).expect("export");
+    let applied = merge::import(&phone, &over_the_wire(&again), at(3_000)).expect("import");
     assert_eq!(applied.conflicts, 0);
     assert_eq!(open_conflicts(&phone), 0);
     assert!(
