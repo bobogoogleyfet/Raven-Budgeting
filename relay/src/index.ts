@@ -8,7 +8,8 @@
 // and it answers an unclaimed address without storing anything.
 
 import { corsHeaders, preflight } from "./cors";
-import { release, text } from "./http";
+import { TooLarge, readBody, release, text } from "./http";
+import { MAX_BODY } from "./mailbox";
 
 export { Mailbox } from "./mailbox";
 
@@ -55,8 +56,25 @@ async function answer(
     if (origin && !corsHeaders(origin, env)) return answeredHere(text(403, "origin not allowed"));
   }
 
+  // An upload is read here in full, up to the cap, before the mailbox sees
+  // it. The mailbox often answers without wanting the body — a refused claim,
+  // a full inbox — and an answer sent while a body is still streaming in
+  // breaks that connection's next request with a 500 under workerd, which
+  // would let one refused upload fail somebody else's sync. Buffered, the
+  // mailbox is handed bytes that are already all here.
+  let forward = request;
+  if (request.body !== null) {
+    let body: Uint8Array;
+    try {
+      body = await readBody(request, MAX_BODY);
+    } catch (e) {
+      if (e instanceof TooLarge) return answeredHere(text(413, "body over 16 MiB"));
+      throw e;
+    }
+    forward = new Request(request.url, { method: request.method, headers: request.headers, body });
+  }
   const stub = env.MAILBOX.get(env.MAILBOX.idFromName(mailbox));
-  return { response: await stub.fetch(request), handedOn: true };
+  return { response: await stub.fetch(forward), handedOn: true };
 }
 
 function withCors(response: Response, request: Request, env: Env): Response {

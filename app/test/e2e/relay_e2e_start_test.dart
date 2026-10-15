@@ -39,14 +39,8 @@ void main() {
         ),
       );
       expect(sync.state.value.enabled, isFalse);
-      // The relay answers a refused claim before reading its body, and under
-      // `wrangler dev` the next request to the relay then fails with a 500
-      // ("Can't read from request stream after response has been sent").
-      // 40d1b69 releases the body but has not stopped it there. A relay fix,
-      // not an app one: a throwaway request takes that failure, so this test
-      // stays about the app.
-      await bench.poke();
-
+      // Straight on with the right key: a refused upload must not break the
+      // relay's next answer, which it once did.
       final phrase = await sync.start(claimKey: bench.claimKey);
       expect(await isRelayPhrase(phrase), isTrue);
       expect(sync.state.value.hasKey, isTrue);
