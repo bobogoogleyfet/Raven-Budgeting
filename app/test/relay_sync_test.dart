@@ -1,0 +1,369 @@
+// The relay service against a relay that lives in memory and a core that is
+// not Rust: what it sends, in what order, and when it gives up.
+import 'dart:async';
+import 'dart:math';
+
+import 'package:app/src/sync/redraw.dart';
+import 'package:app/src/sync/lan_sync.dart';
+import 'package:app/src/sync/relay_sync.dart';
+import 'package:app/src/sync/relay_transport.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'relay_fakes.dart';
+
+/// Let every queued run, socket and timer of a few milliseconds finish.
+Future<void> settle() async {
+  for (var i = 0; i < 5; i++) {
+    await pumpEventQueue();
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+  }
+}
+
+void main() {
+  test('a peer with nothing new is not sent an empty bundle', () async {
+    final bench = RelayBench();
+    await bench.sync.load();
+    await settle();
+
+    expect(bench.core, contains('exportIfChanged phone-0001'));
+    expect(bench.relay.log.where((l) => l.startsWith('POST')), isEmpty);
+    expect(bench.core, isNot(contains('mark phone-0001')));
+    await bench.sync.dispose();
+  });
+
+  test('a change is posted, then marked delivered, in that order', () async {
+    final bench = RelayBench()..changed = Uint8List.fromList([5]);
+    await bench.sync.load();
+    await settle();
+
+    expect(bench.relay.log, contains('POST phone-0001'));
+    final exported = bench.core.indexOf('exportIfChanged phone-0001');
+    final marked = bench.core.indexOf('mark phone-0001');
+    expect(exported, lessThan(marked));
+    await bench.sync.dispose();
+  });
+
+  test('a peer never delivered to is sent a bundle anyway, until one gets '
+      'through', () async {
+    // The introduction. It is usually empty, and it is the only way the
+    // device that invited learns this one exists, so a lost one is retried.
+    final bench = RelayBench(owed: ['phone-0001'])
+      ..relay.failPosts = 1;
+    await bench.sync.load();
+    await settle();
+
+    expect(bench.core, contains('export phone-0001'));
+    expect(bench.core, isNot(contains('mark phone-0001')),
+        reason: 'the relay refused it, so it was not delivered');
+    expect(bench.sync.state.value.problem, isNotNull);
+
+    bench.core.clear();
+    await bench.sync.syncNow();
+    expect(bench.core, containsAllInOrder(['export phone-0001', 'mark phone-0001']));
+
+    bench.core.clear();
+    await bench.sync.syncNow();
+    expect(bench.core, contains('exportIfChanged phone-0001'),
+        reason: 'delivered once, it is an ordinary peer from now on');
+    expect(bench.core, isNot(contains('export phone-0001')));
+    expect(bench.sync.state.value.problem, isNull);
+    await bench.sync.dispose();
+  });
+
+  test('a pull fetches, imports and deletes each bundle, oldest first', () async {
+    final bench = RelayBench();
+    final first = bench.relay.add('laptop-0001', 'phone-0001', [1]);
+    final second = bench.relay.add('laptop-0001', 'phone-0001', [2]);
+    await bench.sync.load();
+    await settle();
+
+    final calls = bench.relay.log
+        .where((l) => l.startsWith('GET 0') || l.startsWith('DELETE 0'))
+        .toList();
+    expect(calls, ['GET $first', 'DELETE $first', 'GET $second', 'DELETE $second']);
+    expect(bench.core, containsAllInOrder(['import 1', 'import 2']));
+    expect(bench.relay.inboxes['laptop-0001'], isEmpty);
+    expect(bench.sync.state.value.lastApplied?.applied, 2);
+    await bench.sync.dispose();
+  });
+
+  test('a bundle that will not open is left on the relay and reported', () async {
+    final bench = RelayBench()..unreadable.add(2);
+    bench.relay.add('laptop-0001', 'phone-0001', [1]);
+    final bad = bench.relay.add('laptop-0001', 'phone-0001', [2]);
+    bench.relay.add('laptop-0001', 'phone-0001', [3]);
+    await bench.sync.load();
+    await settle();
+
+    expect(bench.relay.log, isNot(contains('DELETE $bad')));
+    expect(bench.relay.inboxes['laptop-0001']!.map((b) => b.id), [bad]);
+    expect(bench.core, contains('import 3'), reason: 'one bad bundle stops nothing');
+    final state = bench.sync.state.value;
+    expect(state.stuck, 1);
+    expect(state.problem, contains('left there'));
+    await bench.sync.dispose();
+  });
+
+  test('the watch socket ringing is a pull', () async {
+    final bench = RelayBench();
+    await bench.sync.load();
+    await settle();
+    expect(bench.sync.state.value.connected, isTrue);
+
+    bench.relay.add('laptop-0001', 'phone-0001', [4]);
+    bench.relay.watches.single.ring();
+    await settle();
+    expect(bench.core, contains('import 4'));
+    await bench.sync.dispose();
+  });
+
+  test('a token the relay refuses stops everything, without retrying', () async {
+    final bench = RelayBench();
+    bench.relay.watchError = const RelayException('refused', status: 401);
+    await bench.sync.load();
+    await settle();
+
+    final state = bench.sync.state.value;
+    expect(state.halted, isTrue);
+    expect(state.problem, isNotNull);
+    expect(bench.relay.watchAttempts, 1);
+    expect(bench.waits, isEmpty, reason: 'no reconnect was scheduled');
+
+    bench.relay.log.clear();
+    await bench.sync.syncNow();
+    expect(bench.relay.log, isEmpty, reason: 'a halted service sends nothing');
+    await bench.sync.dispose();
+  });
+
+  test('an open socket closed with 4401 halts too', () async {
+    final bench = RelayBench();
+    await bench.sync.load();
+    await settle();
+    bench.relay.watches.single.hangUp(relayUnauthorized);
+    await settle();
+
+    expect(bench.sync.state.value.halted, isTrue);
+    expect(bench.relay.watchAttempts, 1);
+    await bench.sync.dispose();
+  });
+
+  test('a dropped socket is reopened, waiting longer each time', () async {
+    final bench = RelayBench();
+    bench.relay.watchError = const RelayException('unreachable');
+    await bench.sync.load();
+    await settle();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+
+    expect(bench.relay.watchAttempts, greaterThanOrEqualTo(3));
+    expect(bench.waits.take(3).toList(), const [
+      Duration(milliseconds: 10),
+      Duration(milliseconds: 20),
+      Duration(milliseconds: 30),
+    ]);
+
+    bench.relay.watchError = null;
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(bench.sync.state.value.connected, isTrue);
+    final attempts = bench.waits.length;
+    bench.relay.watches.last.hangUp();
+    await settle();
+    expect(bench.waits.length, attempts + 1);
+    expect(bench.waits.last, const Duration(milliseconds: 10),
+        reason: 'a socket that opened resets the count');
+    await bench.sync.dispose();
+  });
+
+  test('the backoff doubles to a cap, with jitter below it', () {
+    final random = Random(7);
+    for (var attempt = 0; attempt < 30; attempt++) {
+      final ceiling = min(300000, 2000 * pow(2, min(attempt, 20)).toInt());
+      final wait = relayBackoff(attempt, random).inMilliseconds;
+      expect(wait, inInclusiveRange(ceiling ~/ 2, ceiling));
+    }
+    expect(relayBackoff(40, Random(1)).inMinutes, lessThanOrEqualTo(5));
+  });
+
+  test('triggers that arrive during a run are one more run, not many', () async {
+    final bench = RelayBench();
+    await bench.sync.load();
+    await settle();
+    bench.relay.log.clear();
+
+    bench.relay.holdInbox = Completer<void>();
+    final first = bench.sync.syncNow();
+    await settle();
+    for (var i = 0; i < 5; i++) {
+      unawaited(bench.sync.syncNow());
+      bench.sync.nudge();
+    }
+    bench.relay.holdInbox!.complete();
+    bench.relay.holdInbox = null;
+    await first;
+    await settle();
+
+    expect(bench.relay.log.where((l) => l.startsWith('LIST')).length, 2);
+    await bench.sync.dispose();
+  });
+
+  test('a local change is pushed once the edits settle', () async {
+    final bench = RelayBench();
+    await bench.sync.load();
+    await settle();
+    bench.core.clear();
+    bench.changed = Uint8List.fromList([5]);
+
+    bench.sync
+      ..nudge()
+      ..nudge()
+      ..nudge();
+    await settle();
+    expect(bench.core.where((c) => c == 'exportIfChanged phone-0001').length, 1);
+    expect(bench.relay.log, contains('POST phone-0001'));
+    await bench.sync.dispose();
+  });
+
+  test('starting online sends the claim key with the invite and keeps it', () async {
+    final bench = RelayBench(enabled: false, storedPhrase: '', peers: []);
+    await bench.sync.load();
+    final shown = await bench.sync.start(claimKey: '  sesame  ');
+
+    expect(shown, 'generated-one-two-three-four-five');
+    expect(bench.relay.log, contains('PUT invite'));
+    expect(bench.relay.claimKeySeen, 'sesame');
+    expect(bench.key, 'sesame');
+    expect(bench.enabled, isTrue);
+    expect(bench.phraseChanges, 1, reason: 'the Wi-Fi shares the phrase');
+    await bench.sync.dispose();
+  });
+
+  test('starting again keeps a generated phrase, so joined devices are not '
+      'stranded', () async {
+    final bench = RelayBench(enabled: false);
+    await bench.sync.load();
+    expect(await bench.sync.start(), phrase);
+    expect(bench.phraseChanges, 0);
+    await bench.sync.dispose();
+  });
+
+  test('joining takes the invite, withdraws it and introduces itself', () async {
+    final bench = RelayBench(enabled: false, storedPhrase: '', peers: []);
+    bench.relay.invite = Uint8List.fromList([7]);
+    await bench.sync.load();
+
+    final joined = await bench.sync.join('  Abacus Banjo cactus dingo EAGLE falcon ');
+    expect(joined.applied.applied, 40);
+    expect(
+      bench.relay.log,
+      containsAllInOrder(['GET invite', 'DELETE invite', 'POST tablet-0001']),
+    );
+    expect(bench.core, containsAllInOrder(['join', 'export tablet-0001', 'mark tablet-0001']));
+    expect(bench.storedPhrase, phrase, reason: 'stored in its one spelling');
+    expect(bench.relay.claimKeySeen, isNull, reason: 'a joiner never claims');
+    await settle();
+    await bench.sync.dispose();
+  });
+
+  test('joining is refused before anything is fetched when the core says so',
+      () async {
+    final bench = RelayBench(enabled: false, refusal: 'this device has work');
+    await bench.sync.load();
+    await expectLater(
+      bench.sync.join(phrase),
+      throwsA(isA<RelayJoinException>()
+          .having((e) => e.kind, 'kind', RelayJoinProblem.refused)),
+    );
+    expect(bench.relay.log, isEmpty);
+    await bench.sync.dispose();
+  });
+
+  test('no invite, or an unclaimed mailbox, reads as a possibly mistyped phrase',
+      () async {
+    for (final status in [null, 401]) {
+      final bench = RelayBench(enabled: false, peers: []);
+      bench.relay.getInviteStatus = status;
+      await bench.sync.load();
+      await expectLater(
+        bench.sync.join(phrase),
+        throwsA(isA<RelayJoinException>()
+            .having((e) => e.kind, 'kind', RelayJoinProblem.noInvite)
+            .having((e) => e.message, 'message', contains('mistyped'))),
+      );
+      await bench.sync.dispose();
+    }
+  });
+
+  test('the phrase and token appear in nothing the service publishes', () async {
+    final bench = RelayBench()
+      ..unreadable.add(1)
+      ..relay.failPosts = 1
+      ..changed = Uint8List.fromList([5]);
+    bench.relay.add('laptop-0001', 'phone-0001', [1]);
+    await bench.sync.load();
+    await settle();
+
+    final state = bench.sync.state.value;
+    final said = '${state.problem} ${state.address} $state';
+    expect(said, isNot(contains('abacus')));
+    expect(said, isNot(contains('feedface')));
+    expect(bench.credentials.single.toString(), isNot(contains('feedface')));
+    await bench.sync.dispose();
+  });
+
+  test('a phrase replaced by a typed one stops the relay and says why', () async {
+    final bench = RelayBench(storedPhrase: 'our secret');
+    await bench.sync.load();
+    await settle();
+    expect(bench.sync.state.value.problem, contains('not one this app generated'));
+    expect(bench.relay.log.where((l) => !l.startsWith('WATCH')), isEmpty);
+    await bench.sync.dispose();
+  });
+
+  test('arrivals through the relay redraw screens as Wi-Fi ones do', () {
+    final lan = ValueNotifier(const LanSyncState());
+    final relay = ValueNotifier(const RelaySyncState());
+    final redraws = SyncRedraws([lan, relay]);
+    addTearDown(() {
+      redraws.dispose();
+      lan.dispose();
+      relay.dispose();
+    });
+    final at = DateTime(2026, 10, 15, 9);
+    relay.value = RelaySyncState(lastApplied: applied(taken: 2), lastAt: at);
+    relay.value = relay.value.copyWith(connected: true);
+    lan.value = LanSyncState(lastApplied: applied(taken: 1), lastAt: at);
+    expect(redraws.value, 2, reason: 'one per source, republishing not counted');
+  });
+
+  test('a relay address is https, or http to this machine only', () {
+    expect(relayAddress('https://relay.example.dev/'), isNotNull);
+    expect(relayAddress('http://localhost:8787'), isNotNull);
+    expect(relayAddress('http://127.4.5.6:8787'), isNotNull);
+    expect(relayAddress('http://[::1]:8787'), isNotNull);
+    String? why;
+    expect(relayAddress('http://relay.example.dev', problem: (p) => why = p), isNull);
+    expect(why, contains('https://'));
+    expect(relayAddress('http://127.0.0.1.evil.dev'), isNull);
+    expect(relayAddress('https://user@relay.example.dev'), isNull);
+    expect(relayAddress('https://relay.example.dev?x=1'), isNull);
+    expect(relayAddress('ftp://relay.example.dev'), isNull);
+    expect(relayAddress('relay.example.dev'), isNull);
+  });
+
+  test('an inbox listing is read defensively', () {
+    Uint8List body(String s) => Uint8List.fromList(s.codeUnits);
+    final entries = parseInbox(
+      body('[{"id":"0000000000000001","from":"a"},{"id":"../x","from":"b"},'
+          '{"id":5,"from":"c"},"junk",{"id":"0000000000000002","from":"d"}]'),
+      where: 'relay',
+    );
+    expect(entries.map((e) => e.id), ['0000000000000001', '0000000000000002']);
+    expect(() => parseInbox(body('{"id":"1"}'), where: 'relay'),
+        throwsA(isA<RelayException>()));
+    expect(() => parseInbox(body('not json'), where: 'relay'),
+        throwsA(isA<RelayException>()));
+    expect(isRing('{"type":"inbox"}'), isTrue);
+    expect(isRing('{"type":"other"}'), isFalse);
+    expect(isRing('x' * 5000), isFalse);
+  });
+}

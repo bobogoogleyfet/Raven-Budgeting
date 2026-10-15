@@ -43,6 +43,11 @@ dependencies:
   # Wasm. Already here transitively (flutter_rust_bridge uses it); named so
   # the app's own imports do not lean on somebody else's dependency.
   web: ^1.1.1
+  # The relay (docs/relay.md): its HTTP requests and its watch socket. Both
+  # work in a browser and on every native target, which a Rust client could
+  # not — the browser build has no sockets to give it.
+  http: ^1.6.0
+  web_socket_channel: ^3.0.3
 
 dev_dependencies:
   flutter_test:
