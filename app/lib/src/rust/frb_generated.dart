@@ -75,7 +75,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.12.0';
 
   @override
-  int get rustContentHash => -1850873633;
+  int get rustContentHash => 1127765716;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -137,6 +137,8 @@ abstract class RustLibApi extends BaseApi {
 
   Future<bool> crateApiSyncForgetPeer({required String device});
 
+  Future<void> crateApiSyncForgetRelayClaimKey();
+
   Future<LocationDto?> crateApiEntryHomeLocation();
 
   Future<AppliedDto> crateApiSyncImportBundle({
@@ -156,8 +158,6 @@ abstract class RustLibApi extends BaseApi {
     required List<int> bytes,
     required String phrase,
   });
-
-  Future<LanSyncDto> crateApiSyncLanSync();
 
   Future<List<AreaDto>> crateApiEntryListAreas();
 
@@ -217,8 +217,6 @@ abstract class RustLibApi extends BaseApi {
 
   Future<RefreshDto> crateApiRatesRefreshRates();
 
-  Future<String?> crateApiSyncRelayClaimKey();
-
   Future<RelayCredentialsDto> crateApiSyncRelayCredentials({
     required String phrase,
   });
@@ -244,17 +242,11 @@ abstract class RustLibApi extends BaseApi {
     int? restaurantRatePpm,
   });
 
-  Future<void> crateApiSyncSetLanSync({
-    required bool enabled,
-    required String phrase,
-  });
-
-  Future<void> crateApiSyncSetRelayClaimKey({String? key});
+  Future<void> crateApiSyncSetRelayPhrase({String? phrase});
 
   Future<void> crateApiSyncSetRelaySync({
     required bool enabled,
     required String url,
-    String? phrase,
   });
 
   Future<SyncStatusDto> crateApiSyncSyncStatus();
@@ -742,7 +734,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "forget_peer", argNames: ["device"]);
 
   @override
-  Future<LocationDto?> crateApiEntryHomeLocation() {
+  Future<void> crateApiSyncForgetRelayClaimKey() {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
@@ -751,6 +743,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             generalizedFrbRustBinding,
             serializer,
             funcId: 16,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSyncForgetRelayClaimKeyConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncForgetRelayClaimKeyConstMeta =>
+      const TaskConstMeta(debugName: "forget_relay_claim_key", argNames: []);
+
+  @override
+  Future<LocationDto?> crateApiEntryHomeLocation() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 17,
             port: port_,
           );
         },
@@ -782,7 +801,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 17,
+            funcId: 18,
             port: port_,
           );
         },
@@ -811,7 +830,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 18,
+            funcId: 19,
             port: port_,
           );
         },
@@ -841,7 +860,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 19,
+            funcId: 20,
             port: port_,
           );
         },
@@ -872,7 +891,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 20,
+            funcId: 21,
             port: port_,
           );
         },
@@ -904,7 +923,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 21,
+            funcId: 22,
             port: port_,
           );
         },
@@ -923,33 +942,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     debugName: "join_bundle",
     argNames: ["bytes", "phrase"],
   );
-
-  @override
-  Future<LanSyncDto> crateApiSyncLanSync() {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 22,
-            port: port_,
-          );
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_lan_sync_dto,
-          decodeErrorData: sse_decode_String,
-        ),
-        constMeta: kCrateApiSyncLanSyncConstMeta,
-        argValues: [],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiSyncLanSyncConstMeta =>
-      const TaskConstMeta(debugName: "lan_sync", argNames: []);
 
   @override
   Future<List<AreaDto>> crateApiEntryListAreas() {
@@ -1510,33 +1502,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "refresh_rates", argNames: []);
 
   @override
-  Future<String?> crateApiSyncRelayClaimKey() {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 41,
-            port: port_,
-          );
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_opt_String,
-          decodeErrorData: sse_decode_String,
-        ),
-        constMeta: kCrateApiSyncRelayClaimKeyConstMeta,
-        argValues: [],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiSyncRelayClaimKeyConstMeta =>
-      const TaskConstMeta(debugName: "relay_claim_key", argNames: []);
-
-  @override
   Future<RelayCredentialsDto> crateApiSyncRelayCredentials({
     required String phrase,
   }) {
@@ -1548,7 +1513,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 42,
+            funcId: 41,
             port: port_,
           );
         },
@@ -1575,7 +1540,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 43,
+            funcId: 42,
             port: port_,
           );
         },
@@ -1603,7 +1568,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 44,
+            funcId: 43,
             port: port_,
           );
         },
@@ -1643,7 +1608,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 45,
+            funcId: 44,
             port: port_,
           );
         },
@@ -1697,7 +1662,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 46,
+            funcId: 45,
             port: port_,
           );
         },
@@ -1725,16 +1690,44 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<void> crateApiSyncSetLanSync({
+  Future<void> crateApiSyncSetRelayPhrase({String? phrase}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_opt_String(phrase, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 46,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSyncSetRelayPhraseConstMeta,
+        argValues: [phrase],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSyncSetRelayPhraseConstMeta =>
+      const TaskConstMeta(debugName: "set_relay_phrase", argNames: ["phrase"]);
+
+  @override
+  Future<void> crateApiSyncSetRelaySync({
     required bool enabled,
-    required String phrase,
+    required String url,
   }) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_bool(enabled, serializer);
-          sse_encode_String(phrase, serializer);
+          sse_encode_String(url, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1746,72 +1739,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeSuccessData: sse_decode_unit,
           decodeErrorData: sse_decode_String,
         ),
-        constMeta: kCrateApiSyncSetLanSyncConstMeta,
-        argValues: [enabled, phrase],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiSyncSetLanSyncConstMeta => const TaskConstMeta(
-    debugName: "set_lan_sync",
-    argNames: ["enabled", "phrase"],
-  );
-
-  @override
-  Future<void> crateApiSyncSetRelayClaimKey({String? key}) {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_opt_String(key, serializer);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 48,
-            port: port_,
-          );
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_String,
-        ),
-        constMeta: kCrateApiSyncSetRelayClaimKeyConstMeta,
-        argValues: [key],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiSyncSetRelayClaimKeyConstMeta =>
-      const TaskConstMeta(debugName: "set_relay_claim_key", argNames: ["key"]);
-
-  @override
-  Future<void> crateApiSyncSetRelaySync({
-    required bool enabled,
-    required String url,
-    String? phrase,
-  }) {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_bool(enabled, serializer);
-          sse_encode_String(url, serializer);
-          sse_encode_opt_String(phrase, serializer);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 49,
-            port: port_,
-          );
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_String,
-        ),
         constMeta: kCrateApiSyncSetRelaySyncConstMeta,
-        argValues: [enabled, url, phrase],
+        argValues: [enabled, url],
         apiImpl: this,
       ),
     );
@@ -1819,7 +1748,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiSyncSetRelaySyncConstMeta => const TaskConstMeta(
     debugName: "set_relay_sync",
-    argNames: ["enabled", "url", "phrase"],
+    argNames: ["enabled", "url"],
   );
 
   @override
@@ -1831,7 +1760,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 50,
+            funcId: 48,
             port: port_,
           );
         },
@@ -1858,7 +1787,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 51,
+            funcId: 49,
             port: port_,
           );
         },
@@ -1883,7 +1812,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_list_CastedPrimitive_i_64(parts, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 52)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 50)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_CastedPrimitive_i_64,
@@ -1919,7 +1848,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 53,
+            funcId: 51,
             port: port_,
           );
         },
@@ -2155,18 +2084,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   PlatformInt64 dco_decode_i_64(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dcoDecodeI64(raw);
-  }
-
-  @protected
-  LanSyncDto dco_decode_lan_sync_dto(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    final arr = raw as List<dynamic>;
-    if (arr.length != 2)
-      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
-    return LanSyncDto(
-      enabled: dco_decode_bool(arr[0]),
-      phrase: dco_decode_String(arr[1]),
-    );
   }
 
   @protected
@@ -2813,14 +2730,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   PlatformInt64 sse_decode_i_64(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getPlatformInt64();
-  }
-
-  @protected
-  LanSyncDto sse_decode_lan_sync_dto(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    var var_enabled = sse_decode_bool(deserializer);
-    var var_phrase = sse_decode_String(deserializer);
-    return LanSyncDto(enabled: var_enabled, phrase: var_phrase);
   }
 
   @protected
@@ -3589,13 +3498,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putPlatformInt64(self);
-  }
-
-  @protected
-  void sse_encode_lan_sync_dto(LanSyncDto self, SseSerializer serializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_bool(self.enabled, serializer);
-    sse_encode_String(self.phrase, serializer);
   }
 
   @protected

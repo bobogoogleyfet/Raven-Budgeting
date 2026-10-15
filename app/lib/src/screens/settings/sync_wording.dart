@@ -13,8 +13,9 @@
 /// # The vocabulary
 ///
 /// *Sync*, never "online sync" or the relay. The *sync code* is the six words
-/// (never "phrase"). The *server password* is the relay key, needed once. The
-/// other devices are *Other device 1, 2, …*, never an id.
+/// (never "phrase"). The *server password* is the relay key, asked for when
+/// the server needs it and never kept. The other devices are *Other device 1,
+/// 2, …*, never an id.
 library;
 
 import '../../api.dart' show PeerSummary;
@@ -30,8 +31,11 @@ const String syncUnavailable = 'Sync isn’t available in this version of the ap
 const String syncOffHint =
     'Set up sync on the device that has your budget. Join on the others.';
 
-const String syncPasswordHelper =
-    'The password made when the sync server was set up. You only need it once.';
+const String syncPasswordHelper = 'The password made when the sync server was '
+    'set up. It isn’t saved on this device.';
+
+const String syncSetUpAgain =
+    'Sync needs to be set up again. Enter the server password.';
 
 const String syncCodeHelp = 'Type these words on the other device. Keep them '
     'private — anyone with them can see your budget.';

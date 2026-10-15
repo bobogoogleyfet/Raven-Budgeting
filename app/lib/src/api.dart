@@ -1009,10 +1009,8 @@ Future<List<PeerSummary>> peerSummaries() async {
 Future<bool> forgetPeer({required String device}) =>
     rust_sync.forgetPeer(device: device);
 
-/// Whether this device syncs through a relay, where, and with what phrase.
-///
-/// The phrase is the same stored one [LanSettings] carries: a device belongs
-/// to one sync group whichever way its bundles travel.
+/// Whether this device syncs through a relay, where, and — where the database
+/// is the only place to keep it — with what phrase.
 class RelaySettings {
   const RelaySettings({
     required this.enabled,
@@ -1026,7 +1024,10 @@ class RelaySettings {
   /// build was made with, if any.
   final String url;
 
-  /// Empty until a phrase has been set. Never shown unless somebody asks.
+  /// The phrase as the database holds it — empty on a phone or a computer
+  /// once it is in the system's secure storage, since the database keeps it
+  /// only in a browser and where that storage cannot be used. `RelaySync`
+  /// knows where to look. Never shown unless somebody asks.
   final String phrase;
 
   @override
@@ -1043,17 +1044,18 @@ Future<RelaySettings> relaySettings() async {
   );
 }
 
-/// Remember whether to sync through a relay, which one, and — when given —
-/// the phrase.
+/// Remember whether to sync through a relay, and which one. The phrase is
+/// kept apart: see [saveRelayPhrase].
+Future<void> saveRelaySettings({required bool enabled, required String url}) =>
+    rust_sync.setRelaySync(enabled: enabled, url: url);
+
+/// Keep the phrase in the database, or with null take it out of there.
 ///
-/// A null [phrase] leaves the stored one alone, which is what every call but
-/// starting and joining wants: turning sync off must not lose the phrase.
-Future<void> saveRelaySettings({
-  required bool enabled,
-  required String url,
-  String? phrase,
-}) =>
-    rust_sync.setRelaySync(enabled: enabled, url: url, phrase: phrase);
+/// Only where nothing better is to be had: a browser, or a computer whose
+/// secure storage cannot be used. A generated phrase only, in any spelling;
+/// it is kept in its one spelling.
+Future<void> saveRelayPhrase(String? phrase) =>
+    rust_sync.setRelayPhrase(phrase: phrase);
 
 /// Where a sync group's bundles wait on a relay, and the right to read them.
 ///
@@ -1098,13 +1100,9 @@ Future<bool> isRelayPhrase(String phrase) =>
 Future<String> normaliseRelayPhrase(String phrase) =>
     rust_sync.normaliseRelayPhrase(phrase: phrase);
 
-/// The relay key this device was given, or null — which is every device but
-/// the one that started online sync.
+/// Remove the relay key an older release kept in the database.
 ///
-/// The key lets a device claim a new mailbox on the owner's relay. It is
-/// asked for once, kept here, and never shown again.
-Future<String?> relayClaimKey() => rust_sync.relayClaimKey();
-
-/// Remember the relay key, or forget it with null.
-Future<void> saveRelayClaimKey(String? key) =>
-    rust_sync.setRelayClaimKey(key: key);
+/// The key lets a device claim a new mailbox on the owner's relay. It is now
+/// asked for whenever a claim is due, used for that one request and never
+/// kept, so the copy an older release left behind goes at start-up.
+Future<void> forgetRelayClaimKey() => rust_sync.forgetRelayClaimKey();

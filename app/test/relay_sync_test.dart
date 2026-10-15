@@ -333,16 +333,59 @@ void main() {
     await bench.sync.dispose();
   });
 
-  test('starting online sends the claim key with the invite and keeps it', () async {
-    final bench = RelayBench(enabled: false, storedPhrase: '', peers: []);
-    await bench.sync.load();
-    final shown = await bench.sync.start(claimKey: '  sesame  ');
+  test('starting online sends the claim key with the invite and keeps it '
+      'nowhere', () async {
+    for (final secure in [true, false]) {
+      final bench = RelayBench(
+        enabled: false,
+        storedPhrase: '',
+        peers: [],
+        secure: secure,
+      );
+      await bench.sync.load();
+      final shown = await bench.sync.start(claimKey: '  sesame  ');
 
-    expect(shown, 'generated-one-two-three-four-five');
-    expect(bench.relay.log, contains('PUT invite'));
+      expect(shown, 'generated-one-two-three-four-five');
+      expect(bench.relay.log, contains('PUT invite'));
+      expect(bench.relay.claimKeySeen, 'sesame');
+      expect(bench.enabled, isTrue);
+      expect(bench.written.where((w) => w.contains('sesame')), isEmpty,
+          reason: 'not in the database');
+      expect(bench.vault?.value, isNot(contains('sesame')),
+          reason: 'not in the secure storage');
+      expect('${bench.sync.state.value}', isNot(contains('sesame')));
+
+      // The next invite into the claimed mailbox goes without one.
+      await bench.sync.invite();
+      expect(bench.relay.claimKeySeen, isNull);
+      await bench.sync.dispose();
+    }
+  });
+
+  test('a key an older release kept in the database is removed on start-up',
+      () async {
+    final bench = RelayBench(enabled: false);
+    await bench.sync.load();
+    expect(bench.core.first, 'forget the old key');
+    await bench.sync.dispose();
+  });
+
+  test('an invite the relay turns away because it forgot the mailbox claims '
+      'it again with the key given then', () async {
+    final bench = RelayBench(peers: []);
+    await bench.sync.load();
+    await settle();
+    bench.relay.putInviteStatus = 401;
+    await expectLater(
+      bench.sync.invite(),
+      throwsA(isA<RelayException>().having((e) => e.status, 'status', 401)),
+    );
+
+    bench.relay.putInviteStatus = null;
+    await bench.sync.invite(claimKey: ' sesame ');
     expect(bench.relay.claimKeySeen, 'sesame');
-    expect(bench.key, 'sesame');
-    expect(bench.enabled, isTrue);
+    expect(bench.vault!.value, phrase, reason: 'the same code, claimed afresh');
+    expect(bench.written.where((w) => w.contains('sesame')), isEmpty);
     await bench.sync.dispose();
   });
 
@@ -369,7 +412,8 @@ void main() {
       bench.core,
       containsAllInOrder(['join', 'exportIfChanged tablet-0001', 'mark tablet-0001']),
     );
-    expect(bench.storedPhrase, phrase, reason: 'stored in its one spelling');
+    expect(bench.vault!.value, phrase, reason: 'kept in its one spelling');
+    expect(bench.storedPhrase, isEmpty, reason: 'and not in the database');
     expect(bench.relay.claimKeySeen, isNull, reason: 'a joiner never claims');
     await settle();
     await bench.sync.dispose();
@@ -428,6 +472,167 @@ void main() {
     expect(bench.sync.state.value.problem, contains('not one this app generated'));
     expect(bench.relay.log.where((l) => !l.startsWith('WATCH')), isEmpty);
     await bench.sync.dispose();
+  });
+
+  group('where the phrase is kept', () {
+    test('one an older release kept in the database is copied to the secure '
+        'storage, read back, and only then taken out of the database', () async {
+      final bench = RelayBench();
+      await bench.sync.load();
+      await settle();
+
+      expect(bench.vault!.value, phrase);
+      expect(bench.storedPhrase, isEmpty);
+      expect(bench.vault!.log.take(2), ['write', 'read']);
+      expect(bench.core, contains('phrase out of the database'));
+      expect(bench.sync.state.value.secureStorageUnavailable, isFalse);
+      expect(bench.sync.state.value.storedPhrase, StoredPhrase.generated);
+      // And sync carries on with it.
+      expect(bench.relay.log, contains('LIST laptop-0001'));
+      expect(bench.sync.state.value.problem, isNull);
+      await bench.sync.dispose();
+    });
+
+    test('a storage that cannot be written leaves it in the database, and '
+        'sync works as before', () async {
+      final bench = RelayBench();
+      bench.vault!.failWrites = true;
+      await bench.sync.load();
+      await settle();
+
+      expect(bench.storedPhrase, phrase, reason: 'nothing lost');
+      expect(bench.core, isNot(contains('phrase out of the database')));
+      expect(bench.sync.state.value.secureStorageUnavailable, isTrue);
+      expect(bench.relay.log, contains('LIST laptop-0001'));
+      expect(bench.sync.state.value.problem, isNull);
+      expect(await bench.sync.revealPhrase(), phrase);
+      await bench.sync.dispose();
+    });
+
+    test('a storage that gives back something else leaves it in the database',
+        () async {
+      final bench = RelayBench()..vault!.garbles = true;
+      await bench.sync.load();
+      await settle();
+
+      expect(bench.storedPhrase, phrase, reason: 'nothing lost');
+      expect(bench.core, isNot(contains('phrase out of the database')));
+      expect(bench.sync.state.value.secureStorageUnavailable, isTrue);
+      expect(await bench.sync.revealPhrase(), phrase);
+      await bench.sync.dispose();
+    });
+
+    test('a storage that failed is tried again at the next start, not every '
+        'sync', () async {
+      final first = RelayBench()..vault!.failWrites = true;
+      await first.sync.load();
+      await first.sync.syncNow();
+      await first.sync.syncNow();
+      expect(first.vault!.log.where((c) => c == 'write'), hasLength(1));
+      await first.sync.dispose();
+
+      // The next start, with the keyring back.
+      final next = RelayBench(storedPhrase: first.storedPhrase);
+      await next.sync.load();
+      await settle();
+      expect(next.vault!.value, phrase);
+      expect(next.storedPhrase, isEmpty);
+      await next.sync.dispose();
+    });
+
+    test('one already in the secure storage is read from there, and the '
+        'database is left alone', () async {
+      final bench = RelayBench(storedPhrase: '', inVault: phrase);
+      await bench.sync.load();
+      await settle();
+
+      expect(bench.sync.state.value.storedPhrase, StoredPhrase.generated);
+      expect(bench.written, isEmpty);
+      expect(bench.relay.log, contains('LIST laptop-0001'));
+      // Asked once, not on every sync.
+      await bench.sync.syncNow();
+      expect(bench.vault!.log, ['read']);
+      await bench.sync.dispose();
+    });
+
+    test('one in the database beside an older one in the storage is the newer, '
+        'and replaces it', () async {
+      final bench = RelayBench(inVault: 'older-older-older-older-older-older');
+      await bench.sync.load();
+      await settle();
+      expect(bench.vault!.value, phrase);
+      expect(bench.storedPhrase, isEmpty);
+      await bench.sync.dispose();
+    });
+
+    test('a locked storage is not mistaken for no phrase', () async {
+      final bench = RelayBench(storedPhrase: '', inVault: phrase)
+        ..vault!.failReads = true;
+      await bench.sync.load();
+      await settle();
+
+      final state = bench.sync.state.value;
+      expect(state.trouble, SyncTrouble.other);
+      expect(state.secureStorageUnavailable, isTrue);
+      expect(bench.relay.log, isEmpty);
+      expect(bench.written, isEmpty);
+      expect('$state ${state.problem}', isNot(contains('abacus')));
+      // A new phrase would strand the other devices: setting up again waits.
+      await expectLater(bench.sync.start(), throwsA(isA<SecretStoreException>()));
+      expect(bench.vault!.value, phrase);
+
+      // Unlocked: carries on as it was.
+      bench.vault!.failReads = false;
+      await bench.sync.syncNow();
+      expect(bench.relay.log, contains('LIST laptop-0001'));
+      expect(bench.sync.state.value.problem, isNull);
+      await bench.sync.dispose();
+    });
+
+    test('joining where the storage fails keeps the phrase in the database',
+        () async {
+      final bench = RelayBench(enabled: false, storedPhrase: '', peers: [])
+        ..vault!.failWrites = true
+        ..vault!.failReads = true;
+      bench.relay.invite = Uint8List.fromList([7]);
+      await bench.sync.load();
+      await bench.sync.join(phrase);
+
+      expect(bench.storedPhrase, phrase);
+      expect(bench.sync.state.value.secureStorageUnavailable, isTrue);
+      expect(bench.relay.log, contains('POST tablet-0001'));
+      await bench.sync.dispose();
+    });
+
+    test('a computer with no keyring at all can still set up sync', () async {
+      final bench = RelayBench(enabled: false, storedPhrase: '', peers: [])
+        ..vault!.failWrites = true
+        ..vault!.failReads = true;
+      await bench.sync.load();
+      final shown = await bench.sync.start(claimKey: 'sesame');
+
+      expect(bench.storedPhrase, shown);
+      expect(bench.enabled, isTrue);
+      expect(bench.written.where((w) => w.contains('sesame')), isEmpty);
+      await bench.sync.dispose();
+    });
+
+    test('in a browser it stays in the database', () async {
+      final bench = RelayBench(
+        enabled: false,
+        storedPhrase: '',
+        peers: [],
+        secure: false,
+      );
+      bench.relay.invite = Uint8List.fromList([7]);
+      await bench.sync.load();
+      await bench.sync.join(phrase);
+      expect(bench.storedPhrase, phrase);
+      expect(bench.sync.state.value.secureStorageUnavailable, isFalse);
+      await settle();
+      expect(await bench.sync.revealPhrase(), phrase);
+      await bench.sync.dispose();
+    });
   });
 
   test('arrivals through the relay redraw screens, once each', () {

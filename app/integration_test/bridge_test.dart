@@ -13,6 +13,7 @@ import 'package:app/src/rust/api/db.dart';
 import 'package:app/src/widgets/cents_field.dart';
 import 'package:app/src/rust/api/transactions.dart' as rust_txn;
 import 'package:app/src/rust/frb_generated.dart';
+import 'package:app/src/sync/secret_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
@@ -462,6 +463,55 @@ void main() {
     }
     expect(refused, isNotNull);
     expect((await listCategories()).length, before.length);
+  });
+
+  test('the relay settings keep the phrase only when told to, and never the '
+      'relay key', () async {
+    await openDatabase(appDataDir: dataDir.path, demo: false);
+    final phrase = await newRelayPhrase();
+
+    // Switched on with no phrase in the database at all: on a phone or a
+    // computer the phrase lives in the secure storage, not here.
+    await saveRelaySettings(enabled: true, url: 'https://relay.example.dev/');
+    var settings = await relaySettings();
+    expect(settings.enabled, isTrue);
+    expect(settings.url, 'https://relay.example.dev');
+    expect(settings.phrase, isEmpty);
+
+    // Where there is nowhere better, it is kept in its one spelling…
+    await saveRelayPhrase(phrase.toUpperCase().replaceAll('-', ' '));
+    expect((await relaySettings()).phrase, phrase);
+    // …refused if typed rather than made…
+    await expectLater(saveRelayPhrase('seven rusty kettles'), throwsA(isA<Object>()));
+    // …and taken out again once it has moved.
+    await saveRelayPhrase(null);
+    expect((await relaySettings()).phrase, isEmpty);
+
+    // Forgetting a relay key that was never kept is fine.
+    await forgetRelayClaimKey();
+    await saveRelaySettings(enabled: false, url: '');
+    settings = await relaySettings();
+    expect(settings.enabled, isFalse);
+  });
+
+  test('the system secure storage keeps a value, gives it back, and forgets '
+      'it', () async {
+    // Under an entry of its own, so the app's real sync code on this machine
+    // is never touched.
+    const store = SystemSecretStore(key: 'test.sync.code');
+    try {
+      await store.write('abacus-banjo-cactus-dingo-eagle-falcon');
+    } catch (error) {
+      // No keyring running: the case the app falls back to the database for.
+      markTestSkipped('no secure storage here: $error');
+      return;
+    }
+    try {
+      expect(await store.read(), 'abacus-banjo-cactus-dingo-eagle-falcon');
+    } finally {
+      await store.delete();
+    }
+    expect(await store.read(), isNull);
   });
 
   test('a file that is not a rate workbook is refused and the rates stay',

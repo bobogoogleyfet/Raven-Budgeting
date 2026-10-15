@@ -360,74 +360,22 @@ pub async fn can_join() -> Result<Option<String>, String> {
         .map(|refused| refused.to_string()))
 }
 
-/// Whether this device syncs over the local network, and the phrase it uses.
-pub struct LanSyncDto {
-    /// Off until somebody turns it on. Discovery broadcasts this device's
-    /// existence to every machine on the Wi-Fi, which is not something to
-    /// start on a user's behalf.
-    pub enabled: bool,
-    /// Empty until a pairing phrase has been set. Kept so the exchange can
-    /// happen without a human present — see [`set_lan_sync`].
-    pub phrase: String,
-}
-
-/// What this device has been told about syncing over the local network.
-pub async fn lan_sync() -> Result<LanSyncDto, String> {
-    let db = db::locked()?;
-    let enabled = settings::get(&db, LAN_ENABLED_KEY).map_err(to_message)?;
-    let phrase = settings::get(&db, PHRASE_KEY).map_err(to_message)?;
-    Ok(LanSyncDto {
-        // Anything that is not exactly the stored "1" is off, including a row
-        // some future version wrote in another shape. Off is the safe reading
-        // of a value this release does not understand: it broadcasts nothing.
-        enabled: enabled.as_deref() == Some("1"),
-        phrase: phrase.unwrap_or_default(),
-    })
-}
-
-/// Remember whether to sync over the local network, and with what phrase.
-///
-/// # Why the phrase is stored at all
-///
-/// Everywhere else in this app the phrase is typed and forgotten, because
-/// everywhere else a human is present at the moment a file is written. An
-/// automatic exchange has nobody to ask: a receipt entered on the phone has to
-/// reach the laptop while the laptop's owner is asleep, and a phrase held only
-/// in memory would mean re-typing it on both devices after every restart —
-/// which is the same as the feature not existing.
-///
-/// It goes in `app_setting`, in the same database file as the ledger it
-/// protects. That sounds worse than it is: the phrase seals bundles *in
-/// transit*, and anybody who can read this table can already read every
-/// receipt in the file next to it, so storing it here gives an attacker
-/// nothing they did not already have. What it must never do is travel —
-/// `app_setting` is not a synced entity, so it cannot.
-///
-/// Enabling with an empty phrase is refused rather than saved: the switch
-/// would read as on while nothing could ever be sealed, and the failure would
-/// only show up as silence.
-pub async fn set_lan_sync(enabled: bool, phrase: String) -> Result<(), String> {
-    if enabled {
-        checked_phrase(phrase.clone())?;
-    }
-    let db = db::locked()?;
-    settings::set(&db, LAN_ENABLED_KEY, if enabled { "1" } else { "0" }).map_err(to_message)?;
-    settings::set(&db, PHRASE_KEY, &phrase).map_err(to_message)
-}
-
-/// Whether this device syncs through a relay, where, and with what phrase.
+/// Whether this device syncs through a relay, where, and — where the database
+/// is the only place to keep it — with what phrase.
 pub struct RelaySyncDto {
     /// Off until somebody turns it on: it sends this device's (sealed)
     /// changes to a server somebody chose, which is theirs to decide.
     pub enabled: bool,
     /// The relay's base URL, without a trailing slash. Empty until set.
     pub url: String,
-    /// The pairing phrase — the *same* one [`lan_sync`] reports. See
-    /// [`set_relay_sync`] for why there is only one.
+    /// The pairing phrase as this database holds it, which is only where the
+    /// app keeps it when it has nowhere better: see [`set_relay_phrase`].
+    /// Empty when the database holds none — on a phone or a computer, once
+    /// the phrase is in the system's secure storage, that is always.
     ///
-    /// Whatever is stored, so it may be a phrase typed for the local network
-    /// that the relay will refuse; [`is_relay_phrase`] says which. Empty
-    /// until a phrase has been set.
+    /// Whatever is stored, so it may be a phrase an older release let
+    /// somebody type, which the relay will refuse; [`is_relay_phrase`] says
+    /// which.
     pub phrase: String,
 }
 
@@ -438,73 +386,65 @@ pub async fn relay_sync() -> Result<RelaySyncDto, String> {
     let url = settings::get(&db, RELAY_URL_KEY).map_err(to_message)?;
     let phrase = settings::get(&db, PHRASE_KEY).map_err(to_message)?;
     Ok(RelaySyncDto {
-        // Off unless exactly "1", as for the local network: off is the safe
-        // reading of a value this release does not understand.
+        // Off unless exactly "1": off is the safe reading of a value this
+        // release does not understand.
         enabled: enabled.as_deref() == Some("1"),
         url: url.unwrap_or_default(),
         phrase: phrase.unwrap_or_default(),
     })
 }
 
-/// Remember whether to sync through a relay, which one, and — when given —
-/// the pairing phrase.
+/// Remember whether to sync through a relay, and which one.
 ///
-/// # One phrase per device, shared with the local network
+/// The phrase is not here: where it is kept is the app's business rather than
+/// the database's ([`set_relay_phrase`]), so whether one is held cannot be
+/// checked from here either. The app turns this on only with a generated
+/// phrase in hand, having just used it.
 ///
-/// A device belongs to one sync group, and every bundle it writes is sealed
-/// with that group's phrase whichever way it travels: a bundle the laptop
-/// receives over the Wi-Fi and one it pulls from the relay are opened with
-/// the same key, and a peer reached both ways is one peer with one
-/// watermark. Two stored phrases could only ever be equal or wrong. So the
-/// phrase lives under one key, and setting it here changes it for
-/// [`lan_sync`] too. It is stored for the reason [`set_lan_sync`] gives: an
-/// automatic exchange has nobody present to type it.
-///
-/// A phrase given here must be a generated one ([`new_relay_phrase`]), in
-/// any spelling [`normalise_relay_phrase`] accepts; it is stored in canonical
-/// form. That makes the local network's phrase a generated one too, which
-/// costs it nothing. `None` leaves the stored phrase alone, so a settings
-/// screen that only flips the switch or edits the URL cannot wipe the phrase
-/// the local network is using.
-///
-/// Enabling needs both a URL that is plainly a web address and a generated
-/// phrase, given or already stored — a phrase typed for the local network
-/// does not count. Either missing would leave the switch reading as on while
-/// nothing could ever be sent, a failure that only shows as silence.
-pub async fn set_relay_sync(
-    enabled: bool,
-    url: String,
-    phrase: Option<String>,
-) -> Result<(), String> {
-    // Stored in its one spelling, so what is read back is exactly what the
-    // credentials and every bundle key must be derived from.
-    let phrase = phrase
-        .map(|p| relay::normalise_phrase(&p).map_err(to_message))
-        .transpose()?;
+/// Enabling needs a URL that is plainly a web address; without one the switch
+/// would read as on while nothing could ever be sent, a failure that only
+/// shows as silence.
+pub async fn set_relay_sync(enabled: bool, url: String) -> Result<(), String> {
     let url = checked_relay_url(&url, enabled)?;
     let db = db::locked()?;
-    if enabled && phrase.is_none() {
-        // The stored phrase may be one typed for the local network, which is
-        // fine there and refused here: on a relay the phrase alone opens the
-        // mailbox. Saying so beats switching on something that cannot work.
-        let stored = settings::get(&db, PHRASE_KEY).map_err(to_message)?;
-        if !stored.is_some_and(|p| relay::normalise_phrase(&p).is_ok_and(|c| c == p)) {
-            return Err(
-                "turning on the relay needs a phrase this app generated (new_relay_phrase), \
-                 and the one stored is not one: on a relay the phrase alone opens the \
-                 mailbox, so it has to be one nobody could guess"
-                    .to_string(),
-            );
-        }
-    }
     // One transaction would be tidier, but each write is a single row and a
     // half-applied pair is still a valid setting: at worst the switch is off
     // with the new URL in place.
-    if let Some(phrase) = &phrase {
-        settings::set(&db, PHRASE_KEY, phrase).map_err(to_message)?;
-    }
     settings::set(&db, RELAY_URL_KEY, &url).map_err(to_message)?;
     settings::set(&db, RELAY_ENABLED_KEY, if enabled { "1" } else { "0" }).map_err(to_message)
+}
+
+/// Keep the pairing phrase in this database, or with `None` take it out.
+///
+/// # Only where there is nowhere better
+///
+/// An automatic exchange has nobody present to type the phrase, so it has to
+/// be kept somewhere. On a phone or a computer that is the operating system's
+/// secure storage — the Keychain, the Android Keystore, the Windows
+/// credential store, the Secret Service on Linux — which the Dart side owns,
+/// and from where it hands the phrase to every call here that seals or opens
+/// a bundle. Nothing here keeps it then, so a copy of the database (`raven
+/// backup`, a backup of the computer) does not carry the key to the budget's
+/// mailbox.
+///
+/// A browser has no such storage, and a computer without a keyring service
+/// may not either; there, and only there, the phrase lives here, in
+/// `app_setting`, which never syncs. `None` is how the app clears it once it
+/// has moved the phrase somewhere better.
+///
+/// A phrase given here must be a generated one ([`new_relay_phrase`]), in any
+/// spelling [`normalise_relay_phrase`] accepts; it is stored in canonical form,
+/// so what is read back is exactly what the credentials and every bundle key
+/// must be derived from.
+pub async fn set_relay_phrase(phrase: Option<String>) -> Result<(), String> {
+    let phrase = phrase
+        .map(|p| relay::normalise_phrase(&p).map_err(to_message))
+        .transpose()?;
+    let db = db::locked()?;
+    match phrase {
+        Some(phrase) => settings::set(&db, PHRASE_KEY, &phrase).map_err(to_message),
+        None => settings::remove(&db, PHRASE_KEY).map_err(to_message),
+    }
 }
 
 /// A relay URL as it is stored: trimmed, without a trailing slash, and
@@ -523,52 +463,25 @@ fn checked_relay_url(url: &str, enabled: bool) -> Result<String, String> {
     relay::checked_relay_url(url).map_err(to_message)
 }
 
-/// The relay key this device opens new mailboxes with, if it has been given
-/// one.
+/// Remove the relay key an older release kept in this database.
 ///
-/// Only the device that starts online sync needs it: the first invite into a
-/// mailbox claims it, and that request carries this as `X-Raven-Claim`
-/// (`docs/relay.md`, *Claiming a mailbox takes the relay key*). Nothing else
-/// sends it — not a push, a pull, a join or a watch socket.
-///
-/// A secret. The Dart side puts it in that one header and nowhere else: not a
-/// log line, not an error message, not a screen after it has been entered.
-pub async fn relay_claim_key() -> Result<Option<String>, String> {
+/// The relay key opens new mailboxes on the owner's relay (`docs/relay.md`,
+/// *Claiming a mailbox takes the relay key*), and it is needed for that one
+/// request only. The app now asks for it when a claim is due, sends it in that
+/// request's header and forgets it; older releases kept it in `app_setting`,
+/// where every copy of the database carried it. The app calls this at
+/// start-up so that copy goes. Removing a key that is not there is fine.
+pub async fn forget_relay_claim_key() -> Result<(), String> {
     let db = db::locked()?;
-    settings::get(&db, CLAIM_KEY_KEY).map_err(to_message)
+    settings::remove(&db, OLD_CLAIM_KEY_KEY).map_err(to_message)
 }
 
-/// Remember the relay key, or forget it with `None`.
-///
-/// Checked before it is stored — trimmed, and refused if it cannot be a
-/// `CLAIM_KEY` — so a pasted key with a trailing newline works and a word
-/// typed by mistake is caught here rather than as a `403` later. The refusal
-/// never repeats the key.
-///
-/// Kept in `app_setting` under its own key, apart from the phrase: they are
-/// different secrets with different lives — every device in a group has the
-/// phrase, and only the one that starts it needs the key. It is stored for
-/// the reason [`set_lan_sync`] gives for storing a phrase at all, and like
-/// everything in `app_setting` it never syncs.
-pub async fn set_relay_claim_key(key: Option<String>) -> Result<(), String> {
-    let db = db::locked()?;
-    match key {
-        Some(key) => {
-            let key = relay::checked_claim_key(&key).map_err(to_message)?;
-            settings::set(&db, CLAIM_KEY_KEY, &key).map_err(to_message)
-        }
-        None => settings::remove(&db, CLAIM_KEY_KEY).map_err(to_message),
-    }
-}
-
-/// The `app_setting` key holding whether local-network sync is on.
-const LAN_ENABLED_KEY: &str = "sync.lan.enabled";
-
-/// The `app_setting` key holding the pairing phrase for automatic exchanges,
-/// over the local network and through a relay alike.
+/// The `app_setting` key holding the pairing phrase, where the app keeps it in
+/// the database at all ([`set_relay_phrase`]).
 ///
 /// Named for the local network because that came first, and kept under that
-/// name so a device that already stored its phrase keeps it.
+/// name so a device that already stored its phrase still finds it, until the
+/// app moves it.
 const PHRASE_KEY: &str = "sync.lan.phrase";
 
 /// The `app_setting` key holding whether relay sync is on.
@@ -577,8 +490,9 @@ const RELAY_ENABLED_KEY: &str = "sync.relay.enabled";
 /// The `app_setting` key holding the relay's base URL.
 const RELAY_URL_KEY: &str = "sync.relay.url";
 
-/// The `app_setting` key holding the relay key, when this device has one.
-const CLAIM_KEY_KEY: &str = "sync.relay.claim_key";
+/// The `app_setting` key older releases kept the relay key under, which
+/// [`forget_relay_claim_key`] clears. Nothing writes it any more.
+const OLD_CLAIM_KEY_KEY: &str = "sync.relay.claim_key";
 
 /// One merge outcome, in the shape a screen can read.
 ///

@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'package:app/src/api.dart';
 import 'package:app/src/sync/relay_sync.dart';
 import 'package:app/src/sync/relay_transport.dart';
+import 'package:app/src/sync/secret_store.dart';
 
 /// A phrase as the core would generate it, which must never turn up in
 /// anything the service publishes or says.
@@ -195,6 +196,48 @@ Applied applied({int taken = 0, List<String> deferred = const []}) => Applied(
       unknownKinds: const [],
     );
 
+/// The system's secure storage, in memory: it can be told to fail, and
+/// remembers what it was asked.
+class FakeSecretStore implements SecretStore {
+  FakeSecretStore([this.value]);
+
+  String? value;
+
+  /// Throw on every read, every write, or every delete — a keyring that is
+  /// missing or locked.
+  bool failReads = false;
+  bool failWrites = false;
+  bool failDeletes = false;
+
+  /// Hand back something other than what was written: storage that claims
+  /// to have kept a value and has not.
+  bool garbles = false;
+
+  /// Every call, as `read`, `write` or `delete` — never the value.
+  final List<String> log = <String>[];
+
+  @override
+  Future<String?> read() async {
+    log.add('read');
+    if (failReads) throw Exception('no keyring');
+    return garbles && value != null ? '${value}x' : value;
+  }
+
+  @override
+  Future<void> write(String value) async {
+    log.add('write');
+    if (failWrites) throw Exception('no keyring');
+    this.value = value;
+  }
+
+  @override
+  Future<void> delete() async {
+    log.add('delete');
+    if (failDeletes) throw Exception('no keyring');
+    value = null;
+  }
+}
+
 /// One service, a fake relay, and a fake core with a log of what it was
 /// asked to do.
 class RelayBench {
@@ -206,8 +249,11 @@ class RelayBench {
     List<String>? owed,
     this.refusal,
     this.defaultAddress = '',
+    bool secure = true,
+    String? inVault,
   })  : peers = peers ?? <String>['phone-0001'],
-        owed = owed ?? <String>[];
+        owed = owed ?? <String>[],
+        vault = secure ? FakeSecretStore(inVault) : null;
 
   bool enabled;
   String storedPhrase;
@@ -215,8 +261,15 @@ class RelayBench {
   List<String> peers;
   List<String> owed;
   String? refusal;
-  String? key;
   final String defaultAddress;
+
+  /// The phrase as the database holds it is [storedPhrase]; this is the
+  /// system's secure storage, or null for a browser, which has none.
+  final FakeSecretStore? vault;
+
+  /// Every value written to the database, in order — the settings and the
+  /// phrase alike — to check that nothing else ever is.
+  final List<String> written = <String>[];
 
   /// What exportIfChanged hands back when there are changes: null is
   /// "nothing new".
@@ -247,12 +300,19 @@ class RelayBench {
   late final RelaySync sync = RelaySync(
     loadSettings: () async =>
         RelaySettings(enabled: enabled, url: url, phrase: storedPhrase),
-    saveSettings: ({required bool enabled, required String url, String? phrase}) async {
+    saveSettings: ({required bool enabled, required String url}) async {
       core.add('save $enabled');
+      written..add('$enabled')..add(url);
       this.enabled = enabled;
       this.url = url;
-      if (phrase != null) storedPhrase = phrase;
     },
+    savePhrase: (p) async {
+      core.add(p == null ? 'phrase out of the database' : 'phrase into the database');
+      if (p != null) written.add(p);
+      storedPhrase = p ?? '';
+    },
+    vault: vault,
+    forgetOldKey: () async => core.add('forget the old key'),
     loadStatus: () async =>
         SyncStatus(thisDevice: 'laptop-0001', peers: peers, openConflicts: 0),
     credentialsFor: (p) async {
@@ -308,8 +368,6 @@ class RelayBench {
       if (words.length != 6) throw Exception('not a relay phrase');
       return words.join('-');
     },
-    loadKey: () async => key,
-    saveKey: (k) async => key = k,
     loadDevices: () async => <PeerSummary>[
       for (final p in peers)
         PeerSummary(device: p, lastReceived: receivedAt[p], lastSent: sentAt[p]),

@@ -20,6 +20,21 @@
 /// [RelaySyncState], which a widget holds and every debugging tool prints;
 /// none is in a message; the token goes only where `relay_transport.dart`
 /// puts it.
+///
+/// # Where they are kept
+///
+/// The relay key nowhere: it is asked for when a mailbox has to be claimed,
+/// goes into that one request's header, and is dropped with the request.
+///
+/// The phrase in the system's secure storage on a phone or a computer
+/// (`secret_store.dart`), which this file owns: it reads the phrase from
+/// there and hands it to every call into the core that seals or opens a
+/// bundle. In a browser, which has no such storage, and on a computer whose
+/// storage cannot be used, the phrase is kept in the database instead, as it
+/// always was. A phrase found in the database where the storage works — kept
+/// there by an older release, or while the storage was failing — is copied
+/// over, read back, and only then taken out of the database; until all three
+/// have worked it stays where it was, so a phrase is never lost on the way.
 library;
 
 import 'dart:async';
@@ -31,6 +46,7 @@ import 'package:http/http.dart' show ClientException;
 import '../api.dart';
 import 'redraw.dart';
 import 'relay_transport.dart';
+import 'secret_store.dart';
 
 /// The relay this build was made for: `--dart-define=RAVEN_RELAY=https://…`,
 /// which `scripts/build-web.sh` passes from the environment. Empty for a build
@@ -42,8 +58,8 @@ typedef RelaySettingsLoader = Future<RelaySettings> Function();
 typedef RelaySettingsSaver = Future<void> Function({
   required bool enabled,
   required String url,
-  String? phrase,
 });
+typedef RelayPhraseSaver = Future<void> Function(String? phrase);
 typedef RelayStatusLoader = Future<SyncStatus> Function();
 typedef RelayCredentialsLoader = Future<RelayCredentials> Function(String phrase);
 typedef RelayMaybeExporter = Future<Uint8List?> Function({
@@ -63,8 +79,7 @@ typedef RelayMerger = Future<Applied> Function({
 typedef RelayRefusalLoader = Future<String?> Function();
 typedef RelayPhraseMaker = Future<String> Function();
 typedef RelayPhraseNormaliser = Future<String> Function(String phrase);
-typedef RelayKeyLoader = Future<String?> Function();
-typedef RelayKeySaver = Future<void> Function(String? key);
+typedef RelayKeyForgetter = Future<void> Function();
 typedef RelayDevicesLoader = Future<List<PeerSummary>> Function();
 typedef RelayForgetter = Future<bool> Function({required String device});
 
@@ -182,7 +197,7 @@ class RelaySyncState implements SyncArrivals {
     this.address = '',
     this.addressIsCustom = false,
     this.storedPhrase = StoredPhrase.none,
-    this.hasKey = false,
+    this.secureStorageUnavailable = false,
     this.connected = false,
     this.lastSyncAt,
     this.lastApplied,
@@ -210,9 +225,14 @@ class RelaySyncState implements SyncArrivals {
 
   final StoredPhrase storedPhrase;
 
-  /// Whether this device holds the relay key — only the one that started
-  /// online sync does.
-  final bool hasKey;
+  /// Whether this device has a secure store for the phrase that could not be
+  /// used when it was last tried — Linux without a keyring running, most
+  /// often — so the phrase is kept in the database instead, as in a browser.
+  ///
+  /// Sync works the same either way, and nothing is shown for it: there is
+  /// nothing a person could do about it from here. Kept so a screen could
+  /// say so one day.
+  final bool secureStorageUnavailable;
 
   /// Whether the watch socket is open, so a change on another device shows
   /// up here in a second or two rather than at the next five-minute check.
@@ -271,7 +291,7 @@ class RelaySyncState implements SyncArrivals {
     String? address,
     bool? addressIsCustom,
     StoredPhrase? storedPhrase,
-    bool? hasKey,
+    bool? secureStorageUnavailable,
     bool? connected,
     DateTime? lastSyncAt,
     Applied? lastApplied,
@@ -292,7 +312,8 @@ class RelaySyncState implements SyncArrivals {
       address: address ?? this.address,
       addressIsCustom: addressIsCustom ?? this.addressIsCustom,
       storedPhrase: storedPhrase ?? this.storedPhrase,
-      hasKey: hasKey ?? this.hasKey,
+      secureStorageUnavailable:
+          secureStorageUnavailable ?? this.secureStorageUnavailable,
       connected: connected ?? this.connected,
       lastSyncAt: lastSyncAt ?? this.lastSyncAt,
       lastApplied: lastApplied ?? this.lastApplied,
@@ -323,6 +344,18 @@ enum RelayJoinProblem {
 
   /// Anything else: the relay, the network, a file that would not open.
   failed,
+}
+
+/// The secure storage holding the phrase could not be read just now. Says
+/// what the storage said, which never includes the phrase.
+class SecretStoreException implements Exception {
+  const SecretStoreException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => 'The sync code could not be read from this device’s '
+      'secure storage: $message';
 }
 
 class RelayJoinException implements Exception {
@@ -375,8 +408,9 @@ class RelaySync {
     this.loadRefusal = joinRefusal,
     this.newPhrase = newRelayPhrase,
     this.normalise = normaliseRelayPhrase,
-    this.loadKey = relayClaimKey,
-    this.saveKey = saveRelayClaimKey,
+    this.savePhrase = saveRelayPhrase,
+    this.vault = platformSecretStore,
+    this.forgetOldKey = forgetRelayClaimKey,
     this.loadDevices = peerSummaries,
     this.forget = forgetPeer,
     RelayTransportFactory? openTransport,
@@ -403,8 +437,16 @@ class RelaySync {
   final RelayRefusalLoader loadRefusal;
   final RelayPhraseMaker newPhrase;
   final RelayPhraseNormaliser normalise;
-  final RelayKeyLoader loadKey;
-  final RelayKeySaver saveKey;
+
+  /// Keeps the phrase in the database, or takes it out with null.
+  final RelayPhraseSaver savePhrase;
+
+  /// The system's secure storage, where the phrase is kept when there is
+  /// one; null in a browser. See the top of this file.
+  final SecretStore? vault;
+
+  /// Removes the relay key an older release kept in the database.
+  final RelayKeyForgetter forgetOldKey;
   final RelayDevicesLoader loadDevices;
   final RelayForgetter forget;
   final RelayTransportFactory openTransport;
@@ -451,6 +493,14 @@ class RelaySync {
   RelayTransport? _transport;
   Uri? _transportAddress;
 
+  /// The phrase as last read or kept, so the secure storage is asked once
+  /// rather than every few minutes — on Linux each ask is a trip over D-Bus,
+  /// and a locked keyring asks the person. Null until known.
+  String? _held;
+
+  /// Whether moving a phrase found in the database has been tried yet.
+  bool _moveTried = false;
+
   /// Everything that touches the database or the relay, one at a time.
   ///
   /// Two overlapping runs would interleave an export with
@@ -464,7 +514,16 @@ class RelaySync {
   // ------------------------------------------------------------- the switch
 
   /// Read what this device has been told, and start if it has been told to.
+  ///
+  /// Also where what older releases kept in the database is tidied away, on
+  /// the first start after an update: the relay key goes, and the phrase moves
+  /// to the secure storage if there is one that works (see [_phraseOf]).
   Future<void> load() async {
+    try {
+      await forgetOldKey();
+    } catch (_) {
+      // Tried again on the next start; nothing here depends on it.
+    }
     try {
       final settings = await loadSettings();
       await _publishSettings(settings);
@@ -485,30 +544,34 @@ class RelaySync {
   /// starting again after turning off must not strand the devices that
   /// joined — and a new one otherwise.
   ///
-  /// [claimKey] is the relay key; it is kept on this device, for a later
-  /// invite, and is needed only when the mailbox is new.
+  /// [claimKey] is the relay key, needed only when the mailbox is new — or
+  /// was dropped by the relay after 180 days unused — and refused with a 401
+  /// when it was needed and not given, so a screen knows to ask. It goes in
+  /// this one request and is kept nowhere.
   Future<String> start({String? claimKey}) {
     return _exclusive(() async {
       final settings = await loadSettings();
       final address = _address(settings);
       if (address == null) throw RelayException(_notConfigured);
-      final kept = await _kindOf(settings.phrase) == StoredPhrase.generated;
-      final phrase = kept ? settings.phrase : await newPhrase();
-      final key = (claimKey != null && claimKey.trim().isNotEmpty)
-          ? claimKey.trim()
-          : await loadKey();
-
-      final transport = await _transportFor(address, phrase);
-      final me = (await loadStatus()).thisDevice;
-      final bytes = await exportWhole(phrase: phrase);
-      await transport.putInvite(from: me, bytes: bytes, claimKey: key);
-
-      if (claimKey != null && claimKey.trim().isNotEmpty) {
-        await saveKey(claimKey.trim());
+      String stored;
+      try {
+        stored = await _phraseOf(settings);
+      } on SecretStoreException {
+        // A storage that cannot be read may be hiding a phrase other devices
+        // use, and a new one would strand them. With no other devices there
+        // is nobody to strand — and this is how a computer with no keyring
+        // at all starts.
+        if ((await loadStatus()).peers.isNotEmpty) rethrow;
+        stored = '';
       }
-      await saveSettings(enabled: true, url: address.toString(), phrase: phrase);
-      final now = await loadSettings();
-      await _publishSettings(now);
+      final kept = await _kindOf(stored) == StoredPhrase.generated;
+      final phrase = kept ? stored : await newPhrase();
+
+      await _offer(address, phrase, claimKey);
+
+      await _keep(phrase);
+      await saveSettings(enabled: true, url: address.toString());
+      await _publishSettings(await loadSettings());
       _start();
       return phrase;
     });
@@ -590,9 +653,10 @@ class RelaySync {
             'It expires on its own within a week.';
       }
 
-      // Stored before the introduction, so a failed introduction is retried
+      // Kept before the introduction, so a failed introduction is retried
       // by the ordinary push rather than lost.
-      await saveSettings(enabled: true, url: address.toString(), phrase: phrase);
+      await _keep(phrase);
+      await saveSettings(enabled: true, url: address.toString());
       await _publishSettings(await loadSettings());
 
       // The introduction: this device's first bundle back, sent though it
@@ -617,27 +681,45 @@ class RelaySync {
   }
 
   /// Offer this device's books again, for one more device to join.
-  Future<void> invite() {
+  ///
+  /// The mailbox is already claimed, so no relay key is needed — unless the
+  /// relay dropped it after 180 days unused, when this is refused with a 401
+  /// and a screen asks for the key and calls again with [claimKey], which
+  /// claims the same mailbox afresh. Like [start]'s, the key goes in this one
+  /// request and is kept nowhere.
+  Future<void> invite({String? claimKey}) {
     return _exclusive(() async {
       final settings = await loadSettings();
       final address = _address(settings);
       if (address == null) throw RelayException(_notConfigured);
-      if (await _kindOf(settings.phrase) != StoredPhrase.generated) {
+      final phrase = await _phraseOf(settings);
+      if (await _kindOf(phrase) != StoredPhrase.generated) {
         throw RelayException(_phraseReplaced);
       }
-      final transport = await _transportFor(address, settings.phrase);
-      final me = (await loadStatus()).thisDevice;
-      final bytes = await exportWhole(phrase: settings.phrase);
-      await transport.putInvite(from: me, bytes: bytes, claimKey: await loadKey());
+      await _offer(address, phrase, claimKey);
     });
+  }
+
+  /// Put everything here on the relay for a device about to join, sending
+  /// [claimKey] with it when one was typed.
+  Future<void> _offer(Uri address, String phrase, String? claimKey) async {
+    final key = claimKey?.trim();
+    final transport = await _transportFor(address, phrase);
+    final me = (await loadStatus()).thisDevice;
+    final bytes = await exportWhole(phrase: phrase);
+    await transport.putInvite(
+      from: me,
+      bytes: bytes,
+      claimKey: key == null || key.isEmpty ? null : key,
+    );
   }
 
   /// The stored phrase, for somebody who asked to see it. Null unless it is
   /// one the relay can use.
   Future<String?> revealPhrase() async {
-    final settings = await loadSettings();
-    if (await _kindOf(settings.phrase) != StoredPhrase.generated) return null;
-    return settings.phrase;
+    final phrase = await _phraseOf(await loadSettings());
+    if (await _kindOf(phrase) != StoredPhrase.generated) return null;
+    return phrase;
   }
 
   /// Stop syncing online. The phrase stays: turning this back on must not
@@ -804,7 +886,18 @@ class RelaySync {
     if (!_active || _disposed || _state.value.halted) return;
     final settings = await loadSettings();
     if (!settings.enabled) return;
-    if (await _kindOf(settings.phrase) != StoredPhrase.generated) {
+    final String phrase;
+    try {
+      phrase = await _phraseOf(settings);
+    } on SecretStoreException catch (error) {
+      // Not "join again": the phrase is very likely there, behind a keyring
+      // that is locked or not running yet. The next run asks again.
+      _publish(
+        (s) => s.copyWith(problem: '$error', trouble: SyncTrouble.other),
+      );
+      return;
+    }
+    if (await _kindOf(phrase) != StoredPhrase.generated) {
       _closeWatch();
       _publish(
         (s) => s.copyWith(
@@ -825,7 +918,6 @@ class RelaySync {
       return;
     }
 
-    final phrase = settings.phrase;
     var stuck = _state.value.stuck;
     var reached = false;
     _publish((s) => s.copyWith(syncing: true));
@@ -1065,16 +1157,29 @@ class RelaySync {
     _connecting = true;
     try {
       ({RelayTransport transport, String me})? session;
+      var unreadable = false;
       await _queue(() async {
         final settings = await loadSettings();
         final address = _address(settings);
         if (!settings.enabled || address == null) return;
-        if (await _kindOf(settings.phrase) != StoredPhrase.generated) return;
+        final String phrase;
+        try {
+          phrase = await _phraseOf(settings);
+        } on SecretStoreException {
+          unreadable = true;
+          return;
+        }
+        if (await _kindOf(phrase) != StoredPhrase.generated) return;
         session = (
-          transport: await _transportFor(address, settings.phrase),
+          transport: await _transportFor(address, phrase),
           me: (await loadStatus()).thisDevice,
         );
       });
+      if (unreadable) {
+        // The keyring may be unlocked by then.
+        _scheduleReconnect();
+        return;
+      }
       final ready = session;
       if (ready == null || !_active) return;
       final watch = await ready.transport.watch(ready.me);
@@ -1184,12 +1289,12 @@ class RelaySync {
   }
 
   Future<void> _publishSettings(RelaySettings settings) async {
-    final kind = await _kindOf(settings.phrase);
-    String? key;
+    StoredPhrase? kind;
     try {
-      key = await loadKey();
-    } catch (_) {
-      key = null;
+      kind = await _kindOf(await _phraseOf(settings));
+    } on SecretStoreException {
+      // Not known: said as it was, and asked again next time.
+      kind = null;
     }
     final address = settings.url.isNotEmpty ? settings.url : defaultAddress;
     _publish(
@@ -1198,9 +1303,92 @@ class RelaySync {
         address: address,
         addressIsCustom: settings.url.isNotEmpty && settings.url != defaultAddress,
         storedPhrase: kind,
-        hasKey: key != null && key.isNotEmpty,
       ),
     );
+  }
+
+  // ------------------------------------------------------------ the phrase
+
+  /// The phrase, wherever this device keeps it; empty when it has none.
+  ///
+  /// [settings] carries what the database holds. With no secure storage —
+  /// a browser — that is the phrase. With one, a phrase in the database is
+  /// one an older release kept there, or one kept there while the storage
+  /// was failing, and either way the newest there is: a phrase is written to
+  /// the database only when the storage fails, and taken out of it whenever
+  /// it has been kept in the storage. So it is moved now ([_move]); and
+  /// without one in the database, the storage holds it.
+  ///
+  /// Throws [SecretStoreException] when the storage holds the phrase, as
+  /// far as anybody knows, but cannot be read just now — a keyring that is
+  /// locked or not yet running. Saying "no phrase" then would tell somebody
+  /// to join again for nothing.
+  Future<String> _phraseOf(RelaySettings settings) async {
+    final vault = this.vault;
+    if (vault == null) return settings.phrase;
+    if (settings.phrase.isNotEmpty) {
+      // Once a run of the app: a storage that failed is not asked again
+      // every few minutes, only at the next start.
+      if (!_moveTried) {
+        _moveTried = true;
+        await _move(vault, settings.phrase);
+      }
+      return _held = settings.phrase;
+    }
+    final held = _held;
+    if (held != null) return held;
+    String? kept;
+    try {
+      kept = await vault.read();
+    } catch (error) {
+      _storageWorks(false);
+      throw SecretStoreException('$error');
+    }
+    _storageWorks(true);
+    return _held = kept ?? '';
+  }
+
+  /// Keep [phrase] as this device's: in the secure storage when there is
+  /// one and it works, and out of the database once it is safe there;
+  /// otherwise in the database.
+  Future<void> _keep(String phrase) async {
+    final vault = this.vault;
+    if (vault == null || !await _move(vault, phrase)) {
+      await savePhrase(phrase);
+      // Anything older left in a storage that half works must not outlive
+      // the phrase that replaced it. Best effort: it is most likely failing.
+      try {
+        await vault?.delete();
+      } catch (_) {}
+    }
+    _held = phrase;
+  }
+
+  /// Copy [phrase] into [vault], read it back, and only when it reads back
+  /// the same take it out of the database. False, with the database
+  /// untouched, when any of that fails: the phrase is never lost on the way.
+  ///
+  /// A database that refuses to let go of it is thrown, since the phrase is
+  /// then in both places and the database's copy reads as the newer one.
+  Future<bool> _move(SecretStore vault, String phrase) async {
+    try {
+      await vault.write(phrase);
+      final back = await vault.read();
+      if (back != phrase) {
+        throw StateError('the secure storage gave back something else');
+      }
+    } catch (_) {
+      _storageWorks(false);
+      return false;
+    }
+    _storageWorks(true);
+    await savePhrase(null);
+    return true;
+  }
+
+  void _storageWorks(bool works) {
+    if (_state.value.secureStorageUnavailable == !works) return;
+    _publish((s) => s.copyWith(secureStorageUnavailable: !works));
   }
 
   /// Run [work] after everything already asked for, and never let a failure

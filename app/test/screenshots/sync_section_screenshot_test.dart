@@ -310,6 +310,24 @@ void main() {
     await _finish(tester, bench);
   });
 
+  testWidgets('the server forgot the sync', skip: skip != null, (tester) async {
+    final bench = RelayBench(peers: ['phone-0001']);
+    bench.receivedAt['phone-0001'] =
+        DateTime.now().subtract(const Duration(minutes: 2));
+    await _show(tester, bench);
+    bench.relay.putInviteStatus = 401;
+    await _tap(tester, const Key('sync-add-device'));
+    await _shoot(tester, '19_add_device_set_up_again');
+    await _finish(tester, bench);
+
+    final off = RelayBench(enabled: false);
+    off.relay.putInviteStatus = 401;
+    await _show(tester, off);
+    await _tap(tester, const Key('sync-set-up'));
+    await _shoot(tester, '20_set_up_again');
+    await _finish(tester, off);
+  });
+
   testWidgets('not in this build', skip: skip != null, (tester) async {
     final bench = RelayBench(enabled: false, url: '');
     await _show(tester, bench);

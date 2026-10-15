@@ -133,6 +133,29 @@ void main() {
     await tap(tester, const Key('sync-code-done'));
     expect(find.text('generated'), findsNothing, reason: 'put away once done');
     expect(find.byKey(const Key('sync-status')), findsOneWidget);
+    expect(bench.written.where((w) => w.contains('sesame')), isEmpty,
+        reason: 'the password is never kept');
+    expect(bench.vault!.value, isNot(contains('sesame')));
+    await finish(tester, bench);
+  });
+
+  testWidgets('the password is never kept: a new code asks for it, the same '
+      'code tries without',
+      (tester) async {
+    final bench = RelayBench(enabled: false, storedPhrase: '', peers: []);
+    await show(tester, bench);
+    await tap(tester, const Key('sync-set-up'));
+    await tester.enterText(find.byKey(const Key('sync-password')), 'sesame');
+    await tap(tester, const Key('sync-set-up-confirm'));
+    await tap(tester, const Key('sync-code-done'));
+    await tap(tester, const Key('sync-off'));
+    await tap(tester, const Key('sync-off-confirm'));
+
+    // Off again, with the same code: tried without asking; the server knows it.
+    bench.relay.claimKeySeen = 'stale';
+    await tap(tester, const Key('sync-set-up'));
+    expect(find.byKey(const Key('sync-password')), findsNothing);
+    expect(bench.relay.claimKeySeen, isNull);
     await finish(tester, bench);
   });
 
@@ -159,6 +182,57 @@ void main() {
     await finish(tester, bench);
   });
 
+  testWidgets('a device that synced before is asked for the password when the '
+      'server has forgotten its sync', (tester) async {
+    final bench = RelayBench(enabled: false);
+    bench.relay.putInviteStatus = 401;
+    await show(tester, bench);
+    await tap(tester, const Key('sync-set-up'));
+    expect(find.text(syncSetUpAgain), findsOneWidget);
+    expect(find.byKey(const Key('sync-password')), findsOneWidget);
+    expectPlainWords(tester, 'set up again');
+
+    bench.relay.putInviteStatus = null;
+    await tester.enterText(find.byKey(const Key('sync-password')), 'sesame');
+    await tap(tester, const Key('sync-set-up-confirm'));
+    expect(bench.relay.claimKeySeen, 'sesame');
+    expect(find.text('abacus'), findsOneWidget, reason: 'the same code');
+    expect(bench.written.where((w) => w.contains('sesame')), isEmpty);
+    await finish(tester, bench);
+  });
+
+  testWidgets('adding a device after the server forgot the sync asks for the '
+      'password, then carries on', (tester) async {
+    final bench = RelayBench();
+    await show(tester, bench);
+    bench.relay.putInviteStatus = 401;
+    await tap(tester, const Key('sync-add-device'));
+    expect(find.text(syncSetUpAgain), findsOneWidget);
+    expect(find.text('Add another device'), findsOneWidget);
+    expectPlainWords(tester, 'add a device, set up again');
+
+    // A wrong one is said under the box, and the box stays.
+    bench.relay.putInviteStatus = 403;
+    await tester.enterText(find.byKey(const Key('sync-password')), 'wrong');
+    await tap(tester, const Key('sync-set-up-confirm'));
+    expect(find.text(syncWrongPassword), findsOneWidget);
+
+    bench.relay.putInviteStatus = null;
+    await tester.enterText(find.byKey(const Key('sync-password')), 'sesame');
+    await tap(tester, const Key('sync-set-up-confirm'));
+    expect(bench.relay.claimKeySeen, 'sesame');
+    expect(find.text(syncAddDeviceHelp), findsOneWidget);
+    expect(bench.written.where((w) => w.contains('sesame')), isEmpty);
+    expect(bench.vault!.value, phrase);
+
+    // And the next device needs no password again.
+    await tap(tester, const Key('sync-add-done'));
+    await tap(tester, const Key('sync-add-device'));
+    expect(bench.relay.claimKeySeen, isNull);
+    expect(find.text(syncAddDeviceHelp), findsOneWidget);
+    await finish(tester, bench);
+  });
+
   testWidgets('joining takes six words, spaced or dashed, any capitals',
       (tester) async {
     final bench = RelayBench(enabled: false, storedPhrase: '', peers: []);
@@ -174,7 +248,8 @@ void main() {
     );
     await tap(tester, const Key('sync-join-confirm'));
     expect(bench.core, contains('join'));
-    expect(bench.storedPhrase, phrase);
+    expect(bench.vault!.value, phrase);
+    expect(bench.storedPhrase, isEmpty);
     expect(find.byKey(const Key('sync-status')), findsOneWidget);
     expect(find.textContaining('Joined'), findsOneWidget);
     await finish(tester, bench);

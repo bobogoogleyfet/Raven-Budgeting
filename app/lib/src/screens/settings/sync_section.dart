@@ -30,6 +30,12 @@ import 'sync_wording.dart';
 /// app made, never typed in. They are shown when made, large and copyable, and
 /// after that only behind a tap. They are never in this widget's fields
 /// beyond the moment they are on screen.
+///
+/// # The server password is never kept
+///
+/// It is asked for each time the server needs it — setting up with a new
+/// code, or after the server forgot a sync nobody used for 180 days — sent
+/// with that one request, and cleared from the box once it has worked.
 class SyncSection extends StatefulWidget {
   const SyncSection({
     super.key,
@@ -49,12 +55,16 @@ class SyncSection extends StatefulWidget {
   State<SyncSection> createState() => _SyncSectionState();
 }
 
+/// What a server password is for.
+enum _Claim { setUp, addDevice }
+
 /// What the section is in the middle of, beyond what the service says.
 enum _Step {
   /// Nothing: the off buttons, or the on status.
   none,
 
-  /// Asking for the server password.
+  /// Asking for the server password, to set up sync or to add a device:
+  /// see [_SyncSectionState._claimFor].
   password,
 
   /// Asking for the six words.
@@ -74,6 +84,14 @@ class _SyncSectionState extends State<SyncSection> {
   _Step _step = _Step.none;
   bool _busy = false;
   bool _showPassword = false;
+
+  /// What the server password is being asked for: setting up sync, or
+  /// adding a device to a sync the server has since forgotten.
+  _Claim _claimFor = _Claim.setUp;
+
+  /// Whether the password is asked for because the server turned this
+  /// device away without one, which is said above the box.
+  bool _setUpAgain = false;
 
   /// The six words, only while they are on screen.
   String? _shown;
@@ -213,7 +231,19 @@ class _SyncSectionState extends State<SyncSection> {
 
   List<Widget> _passwordStep(ThemeData theme) {
     return [
-      Text('Set up sync', style: theme.textTheme.titleMedium),
+      Text(
+        _claimFor == _Claim.setUp ? 'Set up sync' : 'Add another device',
+        style: theme.textTheme.titleMedium,
+      ),
+      if (_setUpAgain) ...[
+        const SizedBox(height: 4),
+        Text(
+          syncSetUpAgain,
+          key: const Key('sync-set-up-again'),
+          style: theme.textTheme.bodyMedium
+              ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+        ),
+      ],
       const SizedBox(height: 16),
       TextField(
         key: const Key('sync-password'),
@@ -221,7 +251,7 @@ class _SyncSectionState extends State<SyncSection> {
         obscureText: !_showPassword,
         autocorrect: false,
         enableSuggestions: false,
-        onSubmitted: (_) => _start(),
+        onSubmitted: (_) => _claim(),
         decoration: InputDecoration(
           labelText: 'Server password',
           helperText: syncPasswordHelper,
@@ -240,7 +270,7 @@ class _SyncSectionState extends State<SyncSection> {
       _Buttons(
         primary: FilledButton(
           key: const Key('sync-set-up-confirm'),
-          onPressed: _busy ? null : _start,
+          onPressed: _busy ? null : _claim,
           child: _busy ? const _Spinner() : const Text('Continue'),
         ),
         secondary: TextButton(
@@ -441,6 +471,7 @@ class _SyncSectionState extends State<SyncSection> {
         _password.clear();
         _code.clear();
         _error = null;
+        _setUpAgain = false;
       });
 
   void _done() => setState(() {
@@ -454,34 +485,57 @@ class _SyncSectionState extends State<SyncSection> {
         ?.showSnackBar(SnackBar(content: Text(what)));
   }
 
-  /// A device that has been in a group, or that holds the password already,
-  /// tries without asking: the server needs the password only the first
-  /// time. Asked for it only when it is needed.
-  Future<void> _setUp(RelaySyncState state) async {
-    if (!state.hasKey && state.storedPhrase != StoredPhrase.generated) {
-      setState(() {
+  /// Ask for the server password, for [claim].
+  void _askPassword(_Claim claim, {bool again = false}) => setState(() {
+        _claimFor = claim;
+        _setUpAgain = again;
         _step = _Step.password;
         _error = null;
       });
+
+  /// The server password is never kept on this device, so it is asked for
+  /// whenever the server needs it: always for a new sync code, which needs a
+  /// new place on the server; and for a device that has been in a group
+  /// before, only when the server says it has forgotten that group.
+  Future<void> _setUp(RelaySyncState state) async {
+    if (state.storedPhrase != StoredPhrase.generated) {
+      _askPassword(_Claim.setUp);
       return;
     }
     await _run(() async {
       try {
         _showFresh(await _relay.start());
       } on Object catch (error) {
-        if (troubleOf(error) != SyncTrouble.wrongPassword) rethrow;
-        if (mounted) setState(() => _step = _Step.password);
+        if (!_needsPassword(error)) rethrow;
+        _askPassword(_Claim.setUp, again: true);
       }
     });
   }
 
-  Future<void> _start() => _run(() async {
-        if (_password.text.trim().isEmpty) {
+  /// Whether the server turned a request away for want of the password.
+  static bool _needsPassword(Object error) {
+    final trouble = troubleOf(error);
+    return trouble == SyncTrouble.notAccepted ||
+        trouble == SyncTrouble.wrongPassword;
+  }
+
+  /// Continue, on the password step: the password goes with this one
+  /// request and is cleared from the box once it has worked.
+  Future<void> _claim() => _run(() async {
+        final password = _password.text;
+        if (password.trim().isEmpty) {
           setState(() => _error = 'Type the server password.');
           return;
         }
-        _showFresh(await _relay.start(claimKey: _password.text));
+        switch (_claimFor) {
+          case _Claim.setUp:
+            _showFresh(await _relay.start(claimKey: password));
+          case _Claim.addDevice:
+            await _relay.invite(claimKey: password);
+            if (mounted) setState(() => _step = _Step.addDevice);
+        }
         _password.clear();
+        _setUpAgain = false;
       });
 
   void _showFresh(String code) {
@@ -518,8 +572,17 @@ class _SyncSectionState extends State<SyncSection> {
         _say('Joined. Your budget is now on this device.');
       });
 
+  /// Needs no password: the server already knows this sync. Unless it has
+  /// forgotten it, after 180 days with nothing synced, when the password is
+  /// asked for and the same code set up again.
   Future<void> _addDevice() => _run(() async {
-        await _relay.invite();
+        try {
+          await _relay.invite();
+        } on Object catch (error) {
+          if (troubleOf(error) != SyncTrouble.notAccepted) rethrow;
+          _askPassword(_Claim.addDevice, again: true);
+          return;
+        }
         if (mounted) setState(() => _step = _Step.addDevice);
       });
 

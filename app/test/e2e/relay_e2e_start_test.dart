@@ -43,7 +43,11 @@ void main() {
       // relay's next answer, which it once did.
       final phrase = await sync.start(claimKey: bench.claimKey);
       expect(await isRelayPhrase(phrase), isTrue);
-      expect(sync.state.value.hasKey, isTrue);
+      // The relay key went with that one request and is kept nowhere. Under
+      // `flutter test` there is no secure storage to reach, so the phrase is
+      // where a computer without a keyring keeps it: the database.
+      expect(sync.state.value.secureStorageUnavailable, isTrue);
+      expect((await relaySettings()).phrase, phrase);
 
       await cli.run(['sync', 'join', '--relay', bench.relayText], phrase: phrase);
       expect(await cli.run(['list', '--all']), contains('E2E Before Starting'));
