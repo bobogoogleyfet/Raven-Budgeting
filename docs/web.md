@@ -1,32 +1,45 @@
 # The web app
 
 The same app as a static page: the core compiled to WebAssembly, the database
-SQLite inside the browser's IndexedDB. There is no server behind it and
-nothing is sent anywhere — no account, no analytics, no fonts or scripts from
-anybody else's servers. The page talks to its own origin and nothing else,
-and its Content-Security-Policy (in `app/web/index.html`) has the browser
-enforce that rather than take the code's word for it.
+SQLite inside the browser's IndexedDB. There is no account, no analytics, and
+no fonts or scripts from anybody else's servers. The page talks to its own
+origin and, when it was built with one, to the sync relay its owner runs
+([relay.md](relay.md)) — which is handed only bundles already sealed under
+the sync phrase, and sees nothing but scrambled bytes, device ids, sizes and
+timing. Its Content-Security-Policy (in `app/web/index.html`) has the browser
+enforce that rather than take the code's word for it: `build-web.sh` adds the
+relay's origin, https and wss, to `connect-src` and nothing else.
 
 ```sh
-scripts/build-web.sh                   # Rust → app/web/pkg/, Flutter → app/build/web, then checks
+RAVEN_RELAY=https://raven-relay.<you>.workers.dev \
+  scripts/build-web.sh                 # Rust → app/web/pkg/, Flutter → app/build/web, then checks
 scripts/publish-web.sh ../raven-site   # copy into a clone of the site repo; prints the git commands
 ```
 
 `build-web.sh` needs what `scripts/build-web-bridge.sh` lists (the
 `wasm32-unknown-unknown` target, clang, `wasm-bindgen-cli`), and fails the
 build if the output mentions a host it has not been told about, has lost its
-policy, or contains anything shaped like data. To try a build locally:
+policy, or contains anything shaped like data. The relay has to be
+`https://` (a relay on this machine excepted), and is the one host the
+checks accept beyond the usual few; without `RAVEN_RELAY` the page has no
+online sync, and its policy stays at its own origin. To try a build locally:
 `python3 -m http.server -d app/build/web 8080` and open
 `http://localhost:8080` — localhost, because the storage and locking APIs the
 app needs exist only in a secure context, and a LAN address is not one.
 
 What is different in a browser:
 
-- **Sync is the sealed file and nothing else.** Export downloads it and
+- **Sync is automatic through the relay**, when the build has one. Join with
+  the phrase the device with your records shows (Settings → *Online* →
+  *Start syncing online* there, *Join with a phrase* here) and from then on
+  the tab keeps up on its own: when it opens, when you come back to it, when
+  the relay says something has arrived, and a couple of seconds after each
+  change. There is no Wi-Fi sync: a page has no sockets.
+- **The sealed file still works**, relay or not. Export downloads it and
   Import opens the browser's file picker. A page cannot tell a saved download
   from a cancelled one, so an export is not counted as sent until you press
-  *Mark as sent*. There is no Wi-Fi sync: a page has no sockets.
-- **A new browser starts by joining with a file.** On the desktop or phone
+  *Mark as sent*.
+- **Without a relay, a new browser starts by joining with a file.** On the desktop or phone
   that has your records, Settings → Sync → *For a new device* writes a copy
   of everything; in the browser, *Join with a file* takes that copy in place
   of the starting categories it seeded. The ordinary export file will not do

@@ -179,3 +179,51 @@ empty: no invite, nothing waiting. A `401` means only that the relay and the
 device disagree about what the phrase derives, which is a bug, not a typo. So
 a screen that finds no invite says that the phrase may be mistyped, rather
 than that the other device has not invited anyone.
+
+## In the app
+
+Settings → *Online* is the whole of it. On the device with the books,
+*Start syncing online* asks for the relay key, offers an invite, and shows
+the phrase once — large, copyable, and called what it is, a password for the
+books. On the new device, *Join with a phrase* asks the core whether this
+device may join before it asks for anything else, then takes the invite,
+withdraws it and introduces itself. From then on both sync on their own, on
+the schedule under **When**, and the section only says how that is going:
+connected or not, when it last synced, and what is wrong if something is.
+*Show phrase* brings the phrase back behind a tap; *Turn off* stops syncing
+and keeps it.
+
+The relay's address is compiled in — `--dart-define=RAVEN_RELAY=https://…`,
+which `scripts/build-web.sh` passes from the environment — and can be changed
+in Settings on every platform but the web, where the page's policy allows
+only the relay it was built with. A build with neither says that online sync
+is not set up for it.
+
+The phrase is the one the Wi-Fi uses too: a device belongs to one sync group.
+Starting online sync where a phrase was typed for the Wi-Fi replaces it with a
+generated one, and the section says so first, because the devices paired over
+the Wi-Fi then need the new phrase.
+
+## Deploying the relay
+
+Whoever owns the books runs their own relay, on Cloudflare's free plan. The
+full notes are in [relay/README.md](../relay/README.md); in short:
+
+```sh
+nvm install 22             # wrangler needs Node 22 or later; 20 will not run it
+cd relay
+npm ci
+npx wrangler login         # once; opens a browser
+npx wrangler secret put CLAIM_KEY   # the relay key: long and random, kept by you
+npx wrangler deploy
+```
+
+It deploys to `https://raven-relay.<your-subdomain>.workers.dev`. That is the
+address the app is built with — `RAVEN_RELAY=https://… scripts/build-web.sh`
+for the web, `--dart-define=RAVEN_RELAY=…` for anything else — and the relay
+key is typed once, into the device that starts online sync. Neither the key
+nor anything identifying the Cloudflare account belongs in this repository.
+
+To try it on one machine, `npx wrangler dev --port 8787` serves it on
+`http://localhost:8787`, which is the one place plain http is allowed; put
+`CLAIM_KEY=…` in `relay/.dev.vars`, which is ignored.

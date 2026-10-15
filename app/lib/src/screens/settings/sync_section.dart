@@ -33,7 +33,7 @@ typedef RefusalLoader = Future<String?> Function();
 ///
 /// # Why this is two buttons and not one
 ///
-/// There is no server and no account. Each device writes what the other has
+/// A file needs no server and no account. Each device writes what the other has
 /// not seen into one sealed file; how that file travels — a synced folder, a
 /// stick, a cable — is deliberately not the app's business, which is exactly
 /// what makes all three work. So the app can offer "write one" and "read one",

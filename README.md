@@ -12,6 +12,12 @@ wrecking a single month's report.
 Unlike bank-sync apps, this captures **line-item receipt data**. A bank only ever sees
 `KROGER $142.87`; this sees what was actually in the basket.
 
+Your records live on your devices and nowhere else. They sync between them by a
+sealed file, over the Wi-Fi, or through a relay you run yourself on Cloudflare's
+free plan ([docs/relay.md](docs/relay.md)). Everything that leaves a device is
+sealed first, under a phrase only your devices know: the relay sees scrambled
+bytes, device ids, sizes and timing, and cannot read a receipt.
+
 ## Sales tax
 
 Receipts are entered as a subtotal per category; the tax is worked out from where
@@ -96,6 +102,7 @@ host and publish it.
 ## Documentation
 
 - [docs/demo.md](docs/demo.md) — showing it off: the demo database and the separate Raven Demo app.
+- [docs/relay.md](docs/relay.md) — syncing online: the relay you run yourself, which holds only sealed bundles, and deploying it.
 - [docs/web.md](docs/web.md) — the web app: what is different in a browser, why your data can disappear, hosting on GitHub Pages and publishing.
 - [docs/legacy-database.md](docs/legacy-database.md) — how a database from before the name Raven Budgeting is moved.
 - [docs/flutter-port.md](docs/flutter-port.md) — how the Flutter app got here and what is left.
