@@ -7,6 +7,8 @@ library;
 
 import 'dart:typed_data' show Uint8List;
 
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
+
 import 'money.dart';
 import 'rust/api/budget.dart' as rust_budget;
 import 'rust/api/entry.dart' as rust_entry;
@@ -19,6 +21,26 @@ export 'rust/api/categories.dart' show CategoryDto, CategoryGroupDto;
 export 'rust/api/entry.dart'
     show AreaDto, ContextDto, LocationDto, MerchantDto, RateReleaseDto;
 export 'rust/api/rates.dart' show RefreshDto;
+
+/// Counts the writes this device has made through this file.
+///
+/// Automatic sync has to hear about a local change to send it, and there are
+/// a dozen screens and dialogs that write — a receipt filed, one deleted, a
+/// budget set, a category added. Asking each of them to remember to say so is
+/// a dozen places to forget; every one of them already goes through a
+/// function here, so this is the one place that cannot.
+///
+/// Only writes a person made. Importing or joining a bundle is not counted:
+/// what arrived from another device is not news to send back to it.
+ValueListenable<int> get localEdits => _localEdits;
+final ValueNotifier<int> _localEdits = ValueNotifier<int>(0);
+
+/// [write], counted in [localEdits] once it has succeeded.
+Future<T> _edit<T>(Future<T> write) async {
+  final result = await write;
+  _localEdits.value++;
+  return result;
+}
 
 /// One row of the expense list.
 class TxnSummary {
@@ -309,7 +331,8 @@ Future<FilterValues> filterValues() async {
 
 /// Delete a receipt. Throws if it is already gone, which is worth surfacing
 /// rather than swallowing: two windows open on one database is normal.
-Future<void> deleteTransaction(int id) => rust_txn.deleteTransaction(id: id);
+Future<void> deleteTransaction(int id) =>
+    _edit(rust_txn.deleteTransaction(id: id));
 
 /// The month's totals, for the figure the overview leads with.
 Future<MonthTotals> monthTotals(String month) async {
@@ -396,10 +419,12 @@ Future<void> recordContribution({
   required String month,
   required Cents amount,
 }) =>
-    rust_budget.recordContribution(
-      categoryId: categoryId,
-      month: month,
-      amountCents: amount.value,
+    _edit(
+      rust_budget.recordContribution(
+        categoryId: categoryId,
+        month: month,
+        amountCents: amount.value,
+      ),
     );
 
 /// Forget a recorded contribution, returning the month to "nothing recorded".
@@ -407,7 +432,9 @@ Future<void> forgetContribution({
   required int categoryId,
   required String month,
 }) =>
-    rust_budget.forgetContribution(categoryId: categoryId, month: month);
+    _edit(
+      rust_budget.forgetContribution(categoryId: categoryId, month: month),
+    );
 
 /// One category's line on the receipt being entered.
 class DraftRow {
@@ -554,7 +581,7 @@ Future<Preview> previewSubtotals(SubtotalDraft draft) async =>
 
 /// Write the receipt, returning its id.
 Future<int> saveSubtotals(SubtotalDraft draft) =>
-    rust_entry.saveSubtotals(draft: draft._dto());
+    _edit(rust_entry.saveSubtotals(draft: draft._dto()));
 
 /// What the app already knows about a store.
 Future<rust_entry.ContextDto> entryContext(String? merchant) =>
@@ -564,7 +591,7 @@ Future<rust_entry.ContextDto> entryContext(String? merchant) =>
 /// does not know, and falling back to "no location" would switch the rate to
 /// 0% and put a plausible, wrong number on screen.
 Future<rust_entry.LocationDto> ensureLocation(String name) =>
-    rust_entry.ensureLocation(name: name);
+    _edit(rust_entry.ensureLocation(name: name));
 
 /// The home location, or null when the app has not been told where that is.
 Future<rust_entry.LocationDto?> homeLocation() => rust_entry.homeLocation();
@@ -603,11 +630,17 @@ Future<List<TxnSummary>> needsCategorizing() async {
 /// Sent as the remainder rather than as the total this screen happens to be
 /// showing: the core assigns the exact amount on disk, and the two differ the
 /// moment another window edits the row.
-Future<void> categorizeWhole(int id, int categoryId) => rust_entry.categorize(
-      id: id,
-      splits: [
-        rust_entry.SplitDraftDto(categoryId: categoryId, cents: null, note: null),
-      ],
+Future<void> categorizeWhole(int id, int categoryId) => _edit(
+      rust_entry.categorize(
+        id: id,
+        splits: [
+          rust_entry.SplitDraftDto(
+            categoryId: categoryId,
+            cents: null,
+            note: null,
+          ),
+        ],
+      ),
     );
 
 /// Name the place the user lives and set its sales-tax rates.
@@ -629,12 +662,14 @@ Future<void> setHomeLocation({
   required int? foodRatePpm,
   required int? restaurantRatePpm,
 }) =>
-    rust_entry.setHomeLocation(
-      name: name,
-      areaCode: areaCode,
-      taxRatePpm: taxRatePpm,
-      foodRatePpm: foodRatePpm,
-      restaurantRatePpm: restaurantRatePpm,
+    _edit(
+      rust_entry.setHomeLocation(
+        name: name,
+        areaCode: areaCode,
+        taxRatePpm: taxRatePpm,
+        foodRatePpm: foodRatePpm,
+        restaurantRatePpm: restaurantRatePpm,
+      ),
     );
 
 /// Which rate publication is installed, or null if none is.
@@ -690,13 +725,15 @@ Future<Superseded> setBudget({
   required String month,
   bool rollover = false,
 }) async {
-  final result = await rust_budget.setBudget(
-    categoryId: categoryId,
-    amountCents: amount.value,
-    period: period.wire,
-    everyNMonths: null,
-    month: month,
-    rollover: rollover,
+  final result = await _edit(
+    rust_budget.setBudget(
+      categoryId: categoryId,
+      amountCents: amount.value,
+      period: period.wire,
+      everyNMonths: null,
+      month: month,
+      rollover: rollover,
+    ),
   );
   return Superseded(
     restated: result.restated,
@@ -725,15 +762,17 @@ Future<rust_categories.CategoryDto> createCategory({
   required String name,
   required bool taxable,
 }) =>
-    rust_categories.createCategory(
-      groupId: groupId,
-      name: name,
-      taxable: taxable,
+    _edit(
+      rust_categories.createCategory(
+        groupId: groupId,
+        name: name,
+        taxable: taxable,
+      ),
     );
 
 /// Add a group for categories to go in.
 Future<rust_categories.CategoryGroupDto> createCategoryGroup(String name) =>
-    rust_categories.createCategoryGroup(name: name);
+    _edit(rust_categories.createCategoryGroup(name: name));
 
 /// Add up amounts typed as separate figures.
 ///
@@ -948,3 +987,122 @@ Future<void> saveLanSettings({
   required String phrase,
 }) =>
     rust_sync.setLanSync(enabled: enabled, phrase: phrase);
+
+/// [exportBundle], or null when the bundle would carry nothing.
+///
+/// For a push that runs on a timer: posting an empty bundle every few minutes
+/// would fill the peer's inbox with envelopes it has to fetch, open and delete
+/// to learn nothing. Nothing is marked as sent when this returns null, so
+/// nothing is skipped.
+Future<Uint8List?> exportBundleIfChanged({
+  String? peer,
+  required String phrase,
+}) =>
+    rust_sync.exportBundleIfChanged(peer: peer, phrase: phrase);
+
+/// The peers this device has never delivered a bundle to — usually none.
+///
+/// A device that has just joined has the one it joined here until its first
+/// bundle back has reached it. That bundle is what introduces it, so it is
+/// sent even when it is empty, and sent again if it was lost.
+Future<List<String>> peersNeverSentTo() => rust_sync.peersNeverSentTo();
+
+/// Whether this device syncs through a relay, where, and with what phrase.
+///
+/// The phrase is the same stored one [LanSettings] carries: a device belongs
+/// to one sync group whichever way its bundles travel.
+class RelaySettings {
+  const RelaySettings({
+    required this.enabled,
+    required this.url,
+    required this.phrase,
+  });
+
+  final bool enabled;
+
+  /// The relay's address as somebody set it here. Empty means the one this
+  /// build was made with, if any.
+  final String url;
+
+  /// Empty until a phrase has been set. Never shown unless somebody asks.
+  final String phrase;
+
+  @override
+  String toString() => 'RelaySettings(enabled: $enabled, url: $url)';
+}
+
+/// What this device has been told about syncing through a relay.
+Future<RelaySettings> relaySettings() async {
+  final settings = await rust_sync.relaySync();
+  return RelaySettings(
+    enabled: settings.enabled,
+    url: settings.url,
+    phrase: settings.phrase,
+  );
+}
+
+/// Remember whether to sync through a relay, which one, and — when given —
+/// the phrase.
+///
+/// A null [phrase] leaves the stored one alone, which is what every call but
+/// starting and joining wants: the same phrase is the local network's too.
+Future<void> saveRelaySettings({
+  required bool enabled,
+  required String url,
+  String? phrase,
+}) =>
+    rust_sync.setRelaySync(enabled: enabled, url: url, phrase: phrase);
+
+/// Where a sync group's bundles wait on a relay, and the right to read them.
+///
+/// The token is a secret: with the mailbox it reads and deletes everything
+/// waiting for the group. It goes in an `Authorization` header and the first
+/// message of a watch socket, and nowhere else — so this object prints as
+/// nothing in particular.
+class RelayCredentials {
+  const RelayCredentials({required this.mailbox, required this.token});
+
+  /// 32 lowercase hex characters: the path segment after `/v1/`.
+  final String mailbox;
+
+  /// 64 lowercase hex characters.
+  final String token;
+
+  @override
+  String toString() => 'RelayCredentials(…)';
+}
+
+/// The mailbox and token a phrase names. Slow on purpose (Argon2id), so it is
+/// worked out once per phrase and kept.
+Future<RelayCredentials> relayCredentials(String phrase) async {
+  final credentials = await rust_sync.relayCredentials(phrase: phrase);
+  return RelayCredentials(
+    mailbox: credentials.mailbox,
+    token: credentials.token,
+  );
+}
+
+/// A fresh phrase for the relay: six random words. The only way a relay
+/// phrase comes into being — on a relay the phrase alone opens the mailbox,
+/// so one a person made up is one somebody else can find.
+Future<String> newRelayPhrase() => rust_sync.newRelayPhrase();
+
+/// Whether this could be a generated relay phrase, in any spelling.
+Future<bool> isRelayPhrase(String phrase) =>
+    rust_sync.isRelayPhrase(phrase: phrase);
+
+/// The one spelling of a relay phrase as somebody retyped it, or an error
+/// saying why it is not one. Used once, where the phrase is entered.
+Future<String> normaliseRelayPhrase(String phrase) =>
+    rust_sync.normaliseRelayPhrase(phrase: phrase);
+
+/// The relay key this device was given, or null — which is every device but
+/// the one that started online sync.
+///
+/// The key lets a device claim a new mailbox on the owner's relay. It is
+/// asked for once, kept here, and never shown again.
+Future<String?> relayClaimKey() => rust_sync.relayClaimKey();
+
+/// Remember the relay key, or forget it with null.
+Future<void> saveRelayClaimKey(String? key) =>
+    rust_sync.setRelayClaimKey(key: key);

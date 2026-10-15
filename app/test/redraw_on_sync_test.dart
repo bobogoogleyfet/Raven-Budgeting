@@ -22,7 +22,7 @@ Applied applied(int n) => Applied(
 void main() {
   test('an exchange that applied something counts', () {
     final source = ValueNotifier(const LanSyncState());
-    final redraws = SyncRedraws(source);
+    final redraws = SyncRedraws([source]);
     addTearDown(() {
       redraws.dispose();
       source.dispose();
@@ -42,7 +42,7 @@ void main() {
     // away scroll position and any half-typed filter several times a minute,
     // to show data that has not moved.
     final source = ValueNotifier(const LanSyncState());
-    final redraws = SyncRedraws(source);
+    final redraws = SyncRedraws([source]);
     addTearDown(() {
       redraws.dispose();
       source.dispose();
@@ -60,7 +60,7 @@ void main() {
     // A peer appearing rewrites the state without touching the result that
     // came with it, so the same arrival is published more than once.
     final source = ValueNotifier(const LanSyncState());
-    final redraws = SyncRedraws(source);
+    final redraws = SyncRedraws([source]);
     addTearDown(() {
       redraws.dispose();
       source.dispose();
@@ -83,7 +83,7 @@ void main() {
     // A listener left on a notifier that outlives the widget is the usual way
     // a rebuild fires into a dead tree.
     final source = ValueNotifier(const LanSyncState());
-    final redraws = SyncRedraws(source)..dispose();
+    final redraws = SyncRedraws([source])..dispose();
 
     source.value = LanSyncState(
       lastApplied: applied(5),

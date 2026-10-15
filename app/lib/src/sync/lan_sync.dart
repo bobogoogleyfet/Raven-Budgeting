@@ -43,6 +43,7 @@ import '../api.dart';
 import 'discovery.dart';
 import 'frames.dart';
 import 'links.dart';
+import 'redraw.dart';
 
 typedef LanSettingsLoader = Future<LanSettings> Function();
 typedef LanSettingsSaver = Future<void> Function({
@@ -87,7 +88,7 @@ class LanPeer {
 /// change and printed by every debugging tool that walks a widget tree, which
 /// is the last place a secret should be.
 @immutable
-class LanSyncState {
+class LanSyncState implements SyncArrivals {
   const LanSyncState({
     this.enabled = false,
     this.phraseIsSet = false,
@@ -133,8 +134,10 @@ class LanSyncState {
 
   /// The counts behind [lastResult], kept whole so the screen can show what
   /// did *not* arrive rather than only what did.
+  @override
   final Applied? lastApplied;
 
+  @override
   final DateTime? lastAt;
 
   LanSyncState copyWith({
@@ -261,11 +264,16 @@ class LanSync {
 
   bool _disposed = false;
 
+  /// Whether [load] has run, which is what decides whether this service runs
+  /// at all on this platform.
+  bool _loaded = false;
+
   /// Read what this device has been told, and start if it has been told to.
   ///
   /// Called once at launch. A failure here is not fatal to the app: sync being
   /// off is a normal state, and every screen works without it.
   Future<void> load() async {
+    _loaded = true;
     try {
       _settings = await loadSettings();
       _publish(
@@ -275,6 +283,36 @@ class LanSync {
         ),
       );
       await _refreshStanding();
+      if (_settings.isRunnable) await _start();
+    } catch (error) {
+      _publish((s) => s.copyWith(problem: '$error'));
+    }
+  }
+
+  /// Read the stored settings again, after something other than this
+  /// service changed them.
+  ///
+  /// The relay shares the phrase (see `setRelaySync`): starting it, or
+  /// joining through it, stores a new one. Without this, the exchanges here
+  /// would go on sealing with the phrase read at launch, and flicking this
+  /// section's switch would write that old phrase back over the new one.
+  ///
+  /// Restarts only a service that was started: in a browser this object is
+  /// never loaded, and has no sockets to open.
+  Future<void> reloadSettings() async {
+    try {
+      final fresh = await loadSettings();
+      final changed = fresh.phrase != _settings.phrase ||
+          fresh.enabled != _settings.enabled;
+      _settings = fresh;
+      _publish(
+        (s) => s.copyWith(
+          enabled: fresh.enabled,
+          phraseIsSet: fresh.phrase.isNotEmpty,
+        ),
+      );
+      if (!changed || !_loaded || _disposed) return;
+      await _stop();
       if (_settings.isRunnable) await _start();
     } catch (error) {
       _publish((s) => s.copyWith(problem: '$error'));
