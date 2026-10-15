@@ -6,8 +6,10 @@
 #   scripts/build-web.sh --no-bridge reuse the wasm already in app/web/pkg/
 #
 # Then check what came out. The page holds a household's whole ledger, and the
-# one promise it makes is that nothing leaves the device: no request goes
-# anywhere but the page's own origin. The Content-Security-Policy in
+# one promise it makes is that nothing leaves the device unsealed: no request
+# goes anywhere but the page's own origin and, when the build has one, the
+# relay its owner runs, which is handed only bundles already encrypted under
+# the sync phrase. The Content-Security-Policy in
 # web/index.html is what enforces that in the browser; the checks at the end
 # are what stop a build from quietly depending on somewhere else — a Flutter
 # upgrade that goes back to a CDN, a dependency that phones home — and
@@ -16,6 +18,12 @@
 #
 # $FLUTTER names the flutter binary when it is not the one on $PATH, and
 # $WASM_BINDGEN the wasm-bindgen that build-web-bridge.sh should use.
+#
+# $RAVEN_RELAY, when set, is the relay this build syncs through
+# (docs/relay.md): its address is compiled in, and its origin — https and
+# wss, nothing else — is added to the built page's connect-src. It has to be
+# https, except a relay on this machine. Unset, the page talks to its own
+# origin only and says online sync is not set up for this build.
 #
 set -euo pipefail
 
@@ -28,12 +36,47 @@ BRIDGE=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-bridge) BRIDGE=0; shift ;;
-    -h|--help) sed -n '3,18p' "${BASH_SOURCE[0]}" | sed 's/^# \?//'; exit 0 ;;
+    -h|--help) sed -n '3,26p' "${BASH_SOURCE[0]}" | sed 's/^# \?//'; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
 
 die() { echo "error: $*" >&2; exit 1; }
+
+# ---------------------------------------------------------------------------
+# The relay, if this build has one
+# ---------------------------------------------------------------------------
+RELAY="${RAVEN_RELAY:-}"
+RELAY="${RELAY%/}"
+RELAY_HOST=""
+RELAY_SOURCES=""
+if [ -n "$RELAY" ]; then
+  # scheme://host[:port][/path], and nothing a relay's address does not have:
+  # no user name, query or fragment.
+  [[ "$RELAY" =~ ^(https?)://([A-Za-z0-9.-]+|\[::1\])(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]] ||
+    die "RAVEN_RELAY=$RELAY is not a plain web address like https://raven-relay.example.workers.dev"
+  scheme="${BASH_REMATCH[1]}"
+  RELAY_HOST="${BASH_REMATCH[2]}"
+  port="${BASH_REMATCH[3]}"
+  loopback=0
+  case "$RELAY_HOST" in
+    localhost | '[::1]') loopback=1 ;;
+    127.*) [[ "$RELAY_HOST" =~ ^127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] && loopback=1 ;;
+  esac
+  # The token that opens the mailbox travels in a header; over plain http it
+  # would be readable by anyone on the way.
+  if [ "$scheme" != https ] && [ "$loopback" != 1 ]; then
+    die "RAVEN_RELAY must be https:// (plain http is allowed only for a relay on this machine)"
+  fi
+  if [ "$scheme" = https ]; then
+    RELAY_SOURCES="https://$RELAY_HOST$port wss://$RELAY_HOST$port"
+  else
+    RELAY_SOURCES="http://$RELAY_HOST$port ws://$RELAY_HOST$port"
+  fi
+  echo "==> this build syncs through $RELAY"
+else
+  echo "==> no RAVEN_RELAY: this build has no online sync"
+fi
 
 # ---------------------------------------------------------------------------
 # The Rust half
@@ -73,8 +116,19 @@ rm -rf "$OUT" "$CHECKED"
     --csp \
     --no-source-maps \
     --no-wasm-dry-run \
-    --base-href /
+    --base-href / \
+    --dart-define=RAVEN_RELAY="$RELAY"
 )
+
+# The relay's origin, and only it, joins the page's own in connect-src. The
+# source index.html stays at 'self', so a build without a relay — and every
+# `flutter run` — can reach nothing else.
+if [ -n "$RELAY_SOURCES" ]; then
+  grep -q "connect-src 'self';" "$OUT/index.html" ||
+    die "index.html's policy has no \"connect-src 'self';\" to add the relay to"
+  sed -i.bak "s#connect-src 'self';#connect-src 'self' $RELAY_SOURCES;#" "$OUT/index.html"
+  rm -f "$OUT/index.html.bak"
+fi
 
 # Flutter still writes its service worker even though web/flutter_bootstrap.js
 # never registers it, and a build id for its own incremental builds. A file
@@ -91,8 +145,15 @@ fail() { echo "  FAIL: $*" >&2; problems=$((problems + 1)); }
 # The policy itself. Without it everything below is advice.
 grep -q "http-equiv=\"Content-Security-Policy\" content=\"default-src 'none';" "$OUT/index.html" ||
   fail "index.html has no Content-Security-Policy starting from default-src 'none'"
-grep -q "connect-src 'self';" "$OUT/index.html" ||
-  fail "index.html's policy does not limit connections to the page's own origin"
+if [ -n "$RELAY_SOURCES" ]; then
+  grep -q "connect-src 'self' $RELAY_SOURCES;" "$OUT/index.html" ||
+    fail "index.html's policy does not limit connections to the page's own origin and the relay"
+else
+  grep -q "connect-src 'self';" "$OUT/index.html" ||
+    fail "index.html's policy does not limit connections to the page's own origin"
+fi
+[ "$(grep -o "connect-src [^;]*;" "$OUT/index.html" | wc -l)" = 1 ] ||
+  fail "index.html has more than one connect-src"
 grep -q '<meta name="referrer" content="no-referrer">' "$OUT/index.html" ||
   fail "index.html does not set referrer to no-referrer"
 
@@ -122,7 +183,9 @@ allowed() { # <file, relative to the build> <host>
     flutter.dev | docs.flutter.dev | api.flutter.dev) return 0 ;;
     www.gstatic.com) [ "$1" = flutter.js ] || [ "$1" = flutter_bootstrap.js ] ;;
     fonts.gstatic.com) [ "$1" = main.dart.js ] ;;
-    *) return 1 ;;
+    # The relay this build was told about, compiled into the app and named
+    # in the policy — and no other.
+    *) [ -n "$RELAY_HOST" ] && { [ "${2%%:*}" = "$RELAY_HOST" ] || [ "$2" = "$RELAY_HOST" ]; } ;;
   esac
 }
 while IFS= read -r hit; do
