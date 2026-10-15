@@ -103,7 +103,14 @@ pub async fn list_transactions(
         limit: Some(limit as usize),
         // Absent and zero are the same page, so the first page need not say so.
         offset: offset.map(|n| n as usize),
-        ..build_filter(from, to, category_ids, merchant_ids, include_no_merchant, sort)?
+        ..build_filter(
+            from,
+            to,
+            category_ids,
+            merchant_ids,
+            include_no_merchant,
+            sort,
+        )?
     };
 
     let db = db::locked()?;
@@ -145,7 +152,14 @@ pub async fn transaction_totals(
     // Sort left at its default: the order of rows cannot change what they add
     // up to, and asking the screen for one it does not need would be a
     // parameter that could only ever be wrong.
-    let filter = build_filter(from, to, category_ids, merchant_ids, include_no_merchant, None)?;
+    let filter = build_filter(
+        from,
+        to,
+        category_ids,
+        merchant_ids,
+        include_no_merchant,
+        None,
+    )?;
 
     let db = db::locked()?;
     let totals = transactions::totals(&db, &filter).map_err(to_message)?;

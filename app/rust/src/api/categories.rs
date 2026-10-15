@@ -65,7 +65,11 @@ pub async fn list_category_groups() -> Result<Vec<CategoryGroupDto>, String> {
 /// `taxable` says whether a till adds sales tax to it. Asked rather than
 /// assumed: the column defaults to taxable, and a car payment taxed at 7.45%
 /// is $537.25 where the statement says $500.00.
-pub async fn create_category(group_id: i64, name: String, taxable: bool) -> Result<CategoryDto, String> {
+pub async fn create_category(
+    group_id: i64,
+    name: String,
+    taxable: bool,
+) -> Result<CategoryDto, String> {
     let db = db::locked()?;
     let created = categories::create_with_tax(
         &db,

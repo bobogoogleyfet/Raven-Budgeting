@@ -54,7 +54,9 @@ fn the_bundled_table_installs_on_a_fresh_database() {
     // A first run may well be in a checkout queue on a phone that has never
     // reached the network, and it still has to tax a receipt.
     assert!(tax_areas::count(&db).expect("count") > 200);
-    let release = tax_areas::release(&db).expect("release").expect("installed");
+    let release = tax_areas::release(&db)
+        .expect("release")
+        .expect("installed");
     assert_eq!(release.quarter, "2026Q3");
 }
 

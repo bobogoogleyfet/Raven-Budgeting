@@ -9,4 +9,8 @@ pub mod api;
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
 mod browser;
 mod error;
+// Written by flutter_rust_bridge_codegen, which sorts imports the 2021 way and
+// would put them back at the next `generate`. Formatting it here would only
+// make every regeneration a diff.
+#[rustfmt::skip]
 mod frb_generated;

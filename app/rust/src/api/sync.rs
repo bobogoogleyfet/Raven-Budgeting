@@ -144,7 +144,11 @@ pub async fn export_for_new_device(phrase: String) -> Result<Vec<u8>, String> {
 /// real device's watermark stayed empty. The first bundle of a pairing is
 /// simply sent again after the reply comes back, which costs one re-send and
 /// no correctness.
-pub async fn mark_delivered(peer: Option<String>, phrase: String, bytes: Vec<u8>) -> Result<(), String> {
+pub async fn mark_delivered(
+    peer: Option<String>,
+    phrase: String,
+    bytes: Vec<u8>,
+) -> Result<(), String> {
     let phrase = checked_phrase(phrase)?;
     let db = db::locked()?;
     let Some(peer) = resolve_peer(&db, peer)? else {

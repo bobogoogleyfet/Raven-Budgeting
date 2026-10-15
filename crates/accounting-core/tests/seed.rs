@@ -5,8 +5,7 @@ mod common;
 
 use accounting_core::db::seed::seed_defaults;
 use common::{
-    TRIGGER, assert_clean, assert_constraint, assert_err_mentions, count, empty_db, raw,
-    seeded_db,
+    TRIGGER, assert_clean, assert_constraint, assert_err_mentions, count, empty_db, raw, seeded_db,
 };
 
 /// The three categories the code itself references by name. They must exist,

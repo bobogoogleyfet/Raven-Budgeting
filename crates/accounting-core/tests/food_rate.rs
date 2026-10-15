@@ -205,7 +205,9 @@ fn a_missing_rate_is_still_reported_when_it_would_have_mattered() {
     let p = preview_subtotals(&db, &draft(&db, &[("Groceries", 10_000)])).expect("preview");
 
     assert!(
-        p.warnings.iter().any(|w| w.contains("no sales-tax rate set")),
+        p.warnings
+            .iter()
+            .any(|w| w.contains("no sales-tax rate set")),
         "a real setup problem must still surface: {:?}",
         p.warnings
     );

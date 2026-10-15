@@ -535,8 +535,7 @@ fn a_new_category_is_taxable_unless_it_is_told_otherwise() {
     // A car payment is not bought at a till: the amount on the statement is
     // the amount paid, and adding 7.45% to it would invent money nobody was
     // charged.
-    let billed = categories::create_with_tax(&db, bills.id, "Car Payment", false)
-        .expect("create");
+    let billed = categories::create_with_tax(&db, bills.id, "Car Payment", false).expect("create");
     assert!(!billed.taxable);
     assert_eq!(billed.group_name, "Bills");
 }
@@ -550,8 +549,7 @@ fn a_category_created_untaxed_is_untaxed_from_the_first_read() {
         .find(|g| g.name == "Bills")
         .expect("Bills");
 
-    let created = categories::create_with_tax(&db, bills.id, "Car Payment", false)
-        .expect("create");
+    let created = categories::create_with_tax(&db, bills.id, "Car Payment", false).expect("create");
 
     // Read back rather than trusted from the return value: a second write to
     // fix the flag would leave a window where a receipt could be taxed.
