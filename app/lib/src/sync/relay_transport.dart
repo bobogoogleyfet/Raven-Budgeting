@@ -157,8 +157,9 @@ Uri? relayAddress(String text, {void Function(String problem)? problem}) {
   if (trimmed.isEmpty) {
     why = 'No relay address has been given.';
   } else if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
-    why = 'That is not a web address. It should look like '
-        'https://raven-relay.example.workers.dev.';
+    // No example address here: anything named in this string is compiled
+    // into the web build, whose check refuses hosts it was not told about.
+    why = 'That is not a web address. It should start with https://.';
   } else if (uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment) {
     why = 'A relay address is just the address the relay was deployed at — '
         'no user name, “?” or “#” part.';
