@@ -162,7 +162,7 @@ pub struct RelayCredentialsDto {
     /// 32 lowercase hex characters: the path segment after `/v1/`.
     pub mailbox: String,
     /// 64 lowercase hex characters: `Authorization: Bearer {token}`, and the
-    /// first message on a watch socket.
+    /// `bearer.{token}` subprotocol of a watch socket.
     pub token: String,
 }
 
@@ -446,24 +446,58 @@ pub async fn set_relay_sync(
     settings::set(&db, RELAY_ENABLED_KEY, if enabled { "1" } else { "0" }).map_err(to_message)
 }
 
-/// A relay URL as it is stored: trimmed, without a trailing slash, and —
-/// when the relay is being switched on — plainly an http(s) address.
+/// A relay URL as it is stored: trimmed, without a trailing slash, and
+/// reachable under the transport rule (`docs/relay.md`, *Transport*).
 ///
-/// Empty is allowed while off, so a person can clear the field. Plain
-/// `http://` is allowed for a relay on the same machine or network during
-/// development; everything that crosses it is sealed regardless, though the
-/// token in the header is not.
+/// The rule is the core's (`relay::checked_relay_url`), so the app and the
+/// CLI cannot drift apart on it: `https://`, or plain `http://` only to this
+/// machine — the bearer token travels in a header, and anybody who reads it
+/// off the network can empty the mailbox. Empty is allowed while off, so a
+/// person can clear the field.
 fn checked_relay_url(url: &str, enabled: bool) -> Result<String, String> {
-    let url = url.trim().trim_end_matches('/').to_string();
-    let web = url.starts_with("https://") || url.starts_with("http://");
-    if (enabled || !url.is_empty()) && !web {
-        return Err(
-            "the relay's address has to start with https:// — it is the URL the relay \
-             was deployed at"
-                .to_string(),
-        );
+    let url = url.trim();
+    if url.is_empty() && !enabled {
+        return Ok(String::new());
     }
-    Ok(url)
+    relay::checked_relay_url(url).map_err(to_message)
+}
+
+/// The relay key this device opens new mailboxes with, if it has been given
+/// one.
+///
+/// Only the device that starts online sync needs it: the first invite into a
+/// mailbox claims it, and that request carries this as `X-Raven-Claim`
+/// (`docs/relay.md`, *Claiming a mailbox takes the relay key*). Nothing else
+/// sends it — not a push, a pull, a join or a watch socket.
+///
+/// A secret. The Dart side puts it in that one header and nowhere else: not a
+/// log line, not an error message, not a screen after it has been entered.
+pub async fn relay_claim_key() -> Result<Option<String>, String> {
+    let db = db::locked()?;
+    settings::get(&db, CLAIM_KEY_KEY).map_err(to_message)
+}
+
+/// Remember the relay key, or forget it with `None`.
+///
+/// Checked before it is stored — trimmed, and refused if it cannot be a
+/// `CLAIM_KEY` — so a pasted key with a trailing newline works and a word
+/// typed by mistake is caught here rather than as a `403` later. The refusal
+/// never repeats the key.
+///
+/// Kept in `app_setting` under its own key, apart from the phrase: they are
+/// different secrets with different lives — every device in a group has the
+/// phrase, and only the one that starts it needs the key. It is stored for
+/// the reason [`set_lan_sync`] gives for storing a phrase at all, and like
+/// everything in `app_setting` it never syncs.
+pub async fn set_relay_claim_key(key: Option<String>) -> Result<(), String> {
+    let db = db::locked()?;
+    match key {
+        Some(key) => {
+            let key = relay::checked_claim_key(&key).map_err(to_message)?;
+            settings::set(&db, CLAIM_KEY_KEY, &key).map_err(to_message)
+        }
+        None => settings::remove(&db, CLAIM_KEY_KEY).map_err(to_message),
+    }
 }
 
 /// The `app_setting` key holding whether local-network sync is on.
@@ -481,6 +515,9 @@ const RELAY_ENABLED_KEY: &str = "sync.relay.enabled";
 
 /// The `app_setting` key holding the relay's base URL.
 const RELAY_URL_KEY: &str = "sync.relay.url";
+
+/// The `app_setting` key holding the relay key, when this device has one.
+const CLAIM_KEY_KEY: &str = "sync.relay.claim_key";
 
 /// One merge outcome, in the shape a screen can read.
 ///
@@ -581,6 +618,25 @@ mod tests {
         assert!(checked_relay_url("", true).is_err());
         assert!(checked_relay_url("relay.example.dev", true).is_err());
         assert!(checked_relay_url("ftp://relay.example.dev", false).is_err());
+    }
+
+    #[test]
+    fn plain_http_is_only_for_a_relay_on_this_machine() {
+        assert_eq!(
+            checked_relay_url("http://localhost:8787/", true).as_deref(),
+            Ok("http://localhost:8787")
+        );
+        assert!(checked_relay_url("http://[::1]:8787", true).is_ok());
+        assert!(checked_relay_url("http://127.0.0.1:8787", false).is_ok());
+        for remote in [
+            "http://relay.example.dev",
+            "http://localhost.evil.com",
+            "http://localhost@evil.com",
+            "http://192.168.1.20:8787",
+        ] {
+            assert!(checked_relay_url(remote, true).is_err(), "{remote}");
+            assert!(checked_relay_url(remote, false).is_err(), "{remote}");
+        }
     }
 
     #[test]
