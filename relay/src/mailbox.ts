@@ -3,6 +3,9 @@
 // It holds sealed bundles it cannot read, queued per recipient device, plus at
 // most one invite, and rings any watching socket when something arrives. See
 // docs/relay.md for the protocol; this file is that document's server half.
+//
+// Anyone can address a mailbox, so an unclaimed one stores nothing: no table,
+// row or alarm exists until a request carrying the relay key claims it.
 
 import { DurableObject } from "cloudflare:workers";
 import { DEVICE, TooLarge, empty, json, readBody, text } from "./http";
@@ -17,9 +20,21 @@ export const MAX_BODY = 16 * MIB;
  * Durable Object is capped at about 2 MB, and a bundle may be 16 MiB.
  */
 export const CHUNK = MIB;
-const INBOX_LIMIT = 500;
 
-export const KEEP_BUNDLE = 30 * DAY;
+// The mailbox's caps. They, not an expiry, are what bound its storage: a
+// bundle stays until the device it is for deletes it. Each can be lowered
+// through the environment, which only the tests do.
+/** Bundles one device may have waiting. */
+const INBOX_LIMIT = 500;
+/** Bytes of bundles the whole mailbox may hold. */
+const MAILBOX_BYTES = 256 * MIB;
+/** Distinct devices the mailbox may hold bundles for. */
+const RECIPIENT_LIMIT = 16;
+/** Watch sockets one device may hold open; past it, its oldest is closed. */
+const SOCKETS_PER_DEVICE = 4;
+/** Watch sockets the whole mailbox may hold open; past it, the oldest is closed. */
+const SOCKETS_PER_MAILBOX = 32;
+
 export const KEEP_INVITE = 7 * DAY;
 export const KEEP_MAILBOX = 180 * DAY;
 /**
@@ -33,10 +48,13 @@ const TOUCH_EVERY = 60 * 60 * 1000;
 const ID = /^[0-9]{16}$/;
 const INVITE = "invite";
 const RING = JSON.stringify({ type: "inbox" });
+/** The watch socket's subprotocol, and the prefix of the one carrying the token. */
+const PROTOCOL = "raven.v1";
+const BEARER = "bearer.";
 
-/** What a watch socket remembers across hibernation. */
+/** What a watch socket remembers across hibernation: the order it was opened in. */
 interface Attachment {
-  authed: boolean;
+  n: number;
 }
 
 export class Mailbox extends DurableObject<Env> {
@@ -45,7 +63,21 @@ export class Mailbox extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
-    this.createTables();
+    // No tables here: they are created by the claim, so that addressing a
+    // mailbox nobody owns leaves nothing behind.
+  }
+
+  /**
+   * Whether the mailbox has been claimed. Read-only: it asks sqlite_master
+   * before touching a table, so asking about an unclaimed mailbox stores
+   * nothing.
+   */
+  private claimed(): boolean {
+    const hasTable =
+      this.sql
+        .exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mailbox'")
+        .toArray().length > 0;
+    return hasTable && this.sql.exec("SELECT 1 FROM mailbox").toArray().length > 0;
   }
 
   private createTables(): void {
@@ -66,8 +98,7 @@ export class Mailbox extends DurableObject<Env> {
         recipient TEXT    NOT NULL,
         sender    TEXT    NOT NULL,
         size      INTEGER NOT NULL,
-        at        INTEGER NOT NULL,
-        kept      INTEGER NOT NULL
+        at        INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS bundle_recipient ON bundle (recipient, seq);
       CREATE TABLE IF NOT EXISTS invite (
@@ -91,8 +122,6 @@ export class Mailbox extends DurableObject<Env> {
     const [kind, arg, extra] = rest;
     if (extra !== undefined) return text(404, "not found");
 
-    // The watch socket authenticates by its first message, not a header,
-    // because a browser cannot set one on a WebSocket.
     if (kind === "watch" && arg !== undefined) {
       if (request.method !== "GET") return text(405, "method not allowed");
       return this.watch(request, arg);
@@ -102,7 +131,8 @@ export class Mailbox extends DurableObject<Env> {
     // cannot be the one that claims a mailbox.
     const handler = this.route(request, kind, arg);
     if (handler instanceof Response) return handler;
-    if (!(await this.authorize(bearer(request)))) return text(401, "unauthorized");
+    const refused = await this.authorize(request);
+    if (refused !== null) return refused;
     return handler();
   }
 
@@ -139,36 +169,36 @@ export class Mailbox extends DurableObject<Env> {
     const from = request.headers.get("X-Raven-From");
     if (from === null || !DEVICE.test(from)) return text(400, "missing or malformed X-Raven-From");
 
-    const limit = Number(this.env.INBOX_LIMIT) || INBOX_LIMIT;
-    if (this.waiting(to) >= limit) return text(429, "too many bundles waiting");
+    // Checked before the body is read, so a full mailbox is not sent 16 MiB
+    // only to refuse it; a body is never empty, so it adds at least a byte.
+    const early = this.refuse(to, 1);
+    if (early !== null) return early;
 
     const body = await readBodyOr413(request);
     if (body instanceof Response) return body;
 
-    // Checked again after the await: other posts may have run while the body
-    // was arriving, and the limit is a promise about what is stored.
-    if (this.waiting(to) >= limit) return text(429, "too many bundles waiting");
+    // And again after the await: other posts may have run while the body was
+    // arriving, and the caps are a promise about what is stored.
+    const late = this.refuse(to, body.byteLength);
+    if (late !== null) return late;
 
-    const now = Date.now();
     const id = this.ctx.storage.transactionSync(() => {
       const seq = this.sql
         .exec<{ seq: number }>(
-          "INSERT INTO bundle (recipient, sender, size, at, kept) VALUES (?, ?, ?, ?, ?) RETURNING seq",
+          "INSERT INTO bundle (recipient, sender, size, at) VALUES (?, ?, ?, ?) RETURNING seq",
           to,
           from,
           body.byteLength,
-          now,
-          now,
+          Date.now(),
         )
         .one().seq;
       const id = formatId(seq);
       this.storeChunks(id, body);
       return id;
     });
-    await this.schedule();
 
+    // Every socket here was authenticated before it was accepted.
     for (const ws of this.ctx.getWebSockets(to)) {
-      if (!attachment(ws).authed) continue;
       try {
         ws.send(RING);
       } catch {
@@ -176,6 +206,26 @@ export class Mailbox extends DurableObject<Env> {
       }
     }
     return json(201, { id });
+  }
+
+  /** Why a bundle of `size` bytes for `to` may not be stored, or null if it may. */
+  private refuse(to: string, size: number): Response | null {
+    const waiting = this.waiting(to);
+    if (waiting >= limit(this.env.INBOX_LIMIT, INBOX_LIMIT)) {
+      return text(429, "too many bundles waiting");
+    }
+    const totals = this.sql
+      .exec<{ bytes: number; recipients: number }>(
+        "SELECT coalesce(sum(size), 0) AS bytes, count(DISTINCT recipient) AS recipients FROM bundle",
+      )
+      .one();
+    if (waiting === 0 && totals.recipients >= limit(this.env.RECIPIENT_LIMIT, RECIPIENT_LIMIT)) {
+      return text(507, "bundles waiting for too many devices");
+    }
+    if (totals.bytes + size > limit(this.env.MAILBOX_BYTES, MAILBOX_BYTES)) {
+      return text(507, "mailbox full");
+    }
+    return null;
   }
 
   private list(device: string): Response {
@@ -192,13 +242,8 @@ export class Mailbox extends DurableObject<Env> {
   }
 
   private get(id: string): Response {
-    const seq = Number(id);
-    const found = this.sql.exec("SELECT 1 FROM bundle WHERE seq = ?", seq).toArray().length > 0;
+    const found = this.sql.exec("SELECT 1 FROM bundle WHERE seq = ?", Number(id)).toArray().length > 0;
     if (!found) return text(404, "no such bundle");
-    // "A bundle nobody has fetched in 30 days": a fetch restarts the clock.
-    // That matters for one that fails to open on the device — it is left in
-    // place to be reported, and should not quietly vanish while it is.
-    this.sql.exec("UPDATE bundle SET kept = ? WHERE seq = ?", Date.now(), seq);
     return this.body(id);
   }
 
@@ -275,72 +320,110 @@ export class Mailbox extends DurableObject<Env> {
     });
   }
 
-  // ---- The token -----------------------------------------------------------
+  // ---- The token and the claim ---------------------------------------------
 
   /**
-   * Whether `token` opens this mailbox, claiming the mailbox for it if nobody
-   * has yet. Only its hash is kept, so the stored row is no use to anyone
-   * who reads it.
+   * Null if the request may go ahead, claiming the mailbox first if it is
+   * unclaimed and the request carries the relay key; otherwise the refusal.
+   * Nothing is written for a request that is refused.
    */
-  private async authorize(token: string | null): Promise<boolean> {
-    if (token === null || !TOKEN.test(token)) return false;
-    // Hashed before looking anything up: the claim below must not be split
-    // by an await, or two first requests with different tokens could both
-    // see an empty mailbox and both believe they own it.
+  private async authorize(request: Request): Promise<Response | null> {
+    const token = bearer(request);
+    if (token === null || !TOKEN.test(token)) return this.unauthorized(request);
+    if (this.claimed()) return (await this.check(token)) ? null : this.unauthorized(request);
+
+    const key = request.headers.get("X-Raven-Claim");
+    if (key === null) return this.unauthorized(request);
+    // Every claim counts against the rate limit, not only a failed one: the
+    // key is what would be guessed.
+    if (!(await allowed(this.env, request))) return text(429, "too many attempts");
+    if (!(await claimKeyMatches(key, this.env.CLAIM_KEY))) return text(403, "claim refused");
     const hash = await sha256(token);
-    const now = Date.now();
-    const row = this.sql
-      .exec<{ token_hash: ArrayBuffer; touched: number }>("SELECT token_hash, touched FROM mailbox")
-      .toArray()[0];
-    if (row === undefined) {
-      this.sql.exec("INSERT INTO mailbox (only, token_hash, touched) VALUES (1, ?, ?)", hash, now);
-      await this.schedule();
-      return true;
-    }
+
+    // Looked at again after the awaits, and claimed without another in
+    // between: a second claim may have landed while this one was hashing,
+    // and two different tokens must not both come away owning the mailbox.
+    if (this.claimed()) return (await this.check(token)) ? null : text(401, "unauthorized");
+    this.ctx.storage.transactionSync(() => {
+      this.createTables();
+      this.sql.exec(
+        "INSERT INTO mailbox (only, token_hash, touched) VALUES (1, ?, ?)",
+        hash,
+        Date.now(),
+      );
+    });
+    await this.schedule();
+    return null;
+  }
+
+  /** A 401, or a 429 once the caller's address has failed too often. */
+  private async unauthorized(request: Request): Promise<Response> {
+    if (!(await allowed(this.env, request))) return text(429, "too many attempts");
+    return text(401, "unauthorized");
+  }
+
+  /**
+   * Whether `token` opens this claimed mailbox. Only its hash is kept, so the
+   * stored row is no use to anyone who reads it.
+   */
+  private async check(token: string): Promise<boolean> {
+    const hash = await sha256(token);
+    // Read after the await, so the row is the current one.
+    const row = this.claimed()
+      ? this.sql
+          .exec<{ token_hash: ArrayBuffer; touched: number }>("SELECT token_hash, touched FROM mailbox")
+          .toArray()[0]
+      : undefined;
+    if (row === undefined) return false;
     // Both sides are 32-byte digests, so the lengths match and the
     // comparison takes the same time whatever the token.
     if (!crypto.subtle.timingSafeEqual(hash, row.token_hash)) return false;
+    const now = Date.now();
     if (now - row.touched > TOUCH_EVERY) this.sql.exec("UPDATE mailbox SET touched = ?", now);
     return true;
   }
 
   // ---- Watching ------------------------------------------------------------
 
-  private watch(request: Request, device: string): Response {
+  /**
+   * Open a watch socket. A browser cannot set a header on a WebSocket, so the
+   * token comes as the subprotocol `bearer.{token}` beside `raven.v1`, and is
+   * checked before the upgrade: an unauthenticated socket is never held open.
+   */
+  private async watch(request: Request, device: string): Promise<Response> {
     if (!DEVICE.test(device)) return text(400, "malformed device id");
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return text(400, "expected a WebSocket upgrade");
     }
+    const offered = (request.headers.get("Sec-WebSocket-Protocol") ?? "")
+      .split(",")
+      .map((p) => p.trim());
+    const token = offered.find((p) => p.startsWith(BEARER))?.slice(BEARER.length);
+    if (!offered.includes(PROTOCOL) || token === undefined || !TOKEN.test(token)) {
+      return this.unauthorized(request);
+    }
+    // A socket never claims: an unclaimed mailbox has no token to match.
+    if (!this.claimed() || !(await this.check(token))) return this.unauthorized(request);
+
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
+    const n = Math.max(0, ...this.ctx.getWebSockets().map((ws) => attachment(ws).n)) + 1;
     // Accepted through the hibernation API, tagged with the device it watches
     // for, so an idle socket costs nothing and `post` can find it by tag.
     this.ctx.acceptWebSocket(server, [device]);
-    server.serializeAttachment({ authed: false } satisfies Attachment);
-    return new Response(null, { status: 101, webSocket: client });
+    server.serializeAttachment({ n } satisfies Attachment);
+    closeOldest(this.ctx.getWebSockets(device), limit(this.env.SOCKETS_PER_DEVICE, SOCKETS_PER_DEVICE));
+    closeOldest(this.ctx.getWebSockets(), limit(this.env.SOCKETS_PER_MAILBOX, SOCKETS_PER_MAILBOX));
+    return new Response(null, {
+      status: 101,
+      webSocket: client,
+      headers: { "Sec-WebSocket-Protocol": PROTOCOL },
+    });
   }
 
-  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    // After the token, the client has nothing to say; anything else it sends
-    // is ignored rather than treated as a reason to hang up.
-    if (attachment(ws).authed) return;
-    let token: string | null = null;
-    if (typeof message === "string") {
-      try {
-        const parsed: unknown = JSON.parse(message);
-        if (typeof parsed === "object" && parsed !== null && "token" in parsed) {
-          const t = (parsed as { token: unknown }).token;
-          if (typeof t === "string") token = t;
-        }
-      } catch {
-        // Not JSON: not a token either.
-      }
-    }
-    if (await this.authorize(token)) {
-      ws.serializeAttachment({ authed: true } satisfies Attachment);
-    } else {
-      ws.close(4401, "unauthorized");
-    }
+  async webSocketMessage(): Promise<void> {
+    // The client has nothing to say: the socket is only a doorbell, and it
+    // was authenticated before it opened. Whatever it sends is ignored.
   }
 
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
@@ -373,32 +456,33 @@ export class Mailbox extends DurableObject<Env> {
     if (current === null || current > due) await this.ctx.storage.setAlarm(due);
   }
 
+  /** Bundles never expire; only the invite and the mailbox itself do. */
   private nextDue(): number | null {
+    if (!this.claimed()) return null;
     const row = this.sql
-      .exec<{ mailbox: number | null; bundle: number | null; invite: number | null }>(
+      .exec<{ mailbox: number | null; invite: number | null }>(
         `SELECT (SELECT touched FROM mailbox) AS mailbox,
-                (SELECT min(kept) FROM bundle) AS bundle,
                 (SELECT at FROM invite)        AS invite`,
       )
       .one();
     const due = [
       row.mailbox === null ? null : row.mailbox + KEEP_MAILBOX,
-      row.bundle === null ? null : row.bundle + KEEP_BUNDLE,
       row.invite === null ? null : row.invite + KEEP_INVITE,
     ].filter((d): d is number => d !== null);
     return due.length === 0 ? null : Math.min(...due);
   }
 
   async alarm(): Promise<void> {
+    if (!this.claimed()) return;
     const now = Date.now();
-    const touched = this.sql
-      .exec<{ touched: number }>("SELECT touched FROM mailbox")
-      .toArray()[0]?.touched;
+    const touched = this.sql.exec<{ touched: number }>("SELECT touched FROM mailbox").one().touched;
 
-    if (touched !== undefined && touched + KEEP_MAILBOX <= now) {
-      // Forgotten entirely, token included: the next device to use this
-      // address claims it afresh. Sockets are let go too — whatever they
-      // were authorised against no longer exists.
+    if (touched + KEEP_MAILBOX <= now) {
+      // Forgotten entirely, token included: the mailbox is unclaimed again,
+      // and the next device to use this address must claim it with the relay
+      // key. Sockets are let go too — whatever they were authorised against
+      // no longer exists. No tables are recreated: an unclaimed mailbox
+      // stores nothing.
       for (const ws of this.ctx.getWebSockets()) {
         try {
           ws.close(1000, "mailbox expired");
@@ -408,25 +492,13 @@ export class Mailbox extends DurableObject<Env> {
       }
       await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.deleteAll();
-      // deleteAll drops the tables too, but this instance lives on and will
-      // not run its constructor again.
-      this.createTables();
       return;
     }
 
-    this.ctx.storage.transactionSync(() => {
-      this.sql.exec(
-        `DELETE FROM chunk WHERE owner IN
-           (SELECT printf('%016d', seq) FROM bundle WHERE kept + ? <= ?)`,
-        KEEP_BUNDLE,
-        now,
-      );
-      this.sql.exec("DELETE FROM bundle WHERE kept + ? <= ?", KEEP_BUNDLE, now);
-      const inviteGone = this.sql
-        .exec("DELETE FROM invite WHERE at + ? <= ? RETURNING 1", KEEP_INVITE, now)
-        .toArray().length > 0;
-      if (inviteGone) this.sql.exec("DELETE FROM chunk WHERE owner = ?", INVITE);
-    });
+    const inviteGone =
+      this.sql.exec("DELETE FROM invite WHERE at + ? <= ? RETURNING 1", KEEP_INVITE, now).toArray()
+        .length > 0;
+    if (inviteGone) this.sql.exec("DELETE FROM chunk WHERE owner = ?", INVITE);
 
     const due = this.nextDue();
     if (due !== null) await this.ctx.storage.setAlarm(due);
@@ -441,8 +513,49 @@ function bearer(request: Request): string | null {
   return match ? match[1] : null;
 }
 
-async function sha256(token: string): Promise<ArrayBuffer> {
-  return crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+/**
+ * Whether `offered` is the relay key. Fails closed: with no CLAIM_KEY set,
+ * nothing matches. Both are hashed first so the constant-time comparison is
+ * between equal lengths, and says nothing about the key's.
+ */
+async function claimKeyMatches(offered: string, key: string | undefined): Promise<boolean> {
+  if (key === undefined || key === "") return false;
+  const [a, b] = await Promise.all([sha256(offered), sha256(key)]);
+  return crypto.subtle.timingSafeEqual(a, b);
+}
+
+async function sha256(value: string): Promise<ArrayBuffer> {
+  return crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+}
+
+/**
+ * Whether the caller may make another claim or failed attempt, by the
+ * RATE_LIMIT binding keyed on the caller's address. Without the binding, or
+ * outside Cloudflare where there is no CF-Connecting-IP, nothing is limited.
+ */
+async function allowed(env: Env, request: Request): Promise<boolean> {
+  const ip = request.headers.get("CF-Connecting-IP");
+  if (env.RATE_LIMIT === undefined || ip === null) return true;
+  return (await env.RATE_LIMIT.limit({ key: ip })).success;
+}
+
+/** A cap from the environment, or its production value when unset. */
+function limit(configured: string | undefined, fallback: number): number {
+  return Number(configured) || fallback;
+}
+
+/** Close the oldest of `sockets` until no more than `max` are open. */
+function closeOldest(sockets: WebSocket[], max: number): void {
+  const open = sockets
+    .filter((ws) => ws.readyState === WebSocket.OPEN)
+    .sort((a, b) => attachment(a).n - attachment(b).n);
+  for (const ws of open.slice(0, Math.max(0, open.length - max))) {
+    try {
+      ws.close(4000, "replaced");
+    } catch {
+      // Already closing.
+    }
+  }
 }
 
 function formatId(seq: number): string {
@@ -450,7 +563,7 @@ function formatId(seq: number): string {
 }
 
 function attachment(ws: WebSocket): Attachment {
-  return (ws.deserializeAttachment() as Attachment | null) ?? { authed: false };
+  return (ws.deserializeAttachment() as Attachment | null) ?? { n: 0 };
 }
 
 async function readBodyOr413(request: Request): Promise<Uint8Array | Response> {

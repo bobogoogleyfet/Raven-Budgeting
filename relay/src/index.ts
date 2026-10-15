@@ -1,9 +1,11 @@
 // The relay's front door: CORS, the health check, and finding the mailbox.
 //
 // Everything that needs the mailbox's state — the token, the queue, the
-// sockets — happens inside its Durable Object (./mailbox.ts). This file only
-// decides which object a request belongs to, so a malformed address never
-// creates one.
+// sockets, the claim and its rate limit — happens inside its Durable Object
+// (./mailbox.ts). This file only decides which object a request belongs to,
+// so a malformed address never reaches one. A well-formed address does: the
+// object is addressed by name, so only it can tell whether it was claimed,
+// and it answers an unclaimed address without storing anything.
 
 import { corsHeaders, preflight } from "./cors";
 import { text } from "./http";

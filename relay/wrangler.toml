@@ -15,3 +15,15 @@ class_name = "Mailbox"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Mailbox"]
+
+# Claims, and requests that fail to authenticate, from one address: at most 10
+# a minute. Optional — the relay runs unlimited without it; see README.md.
+# namespace_id is any integer naming this counter within the account; it is
+# not an account identifier.
+[[ratelimits]]
+name = "RATE_LIMIT"
+namespace_id = "1001"
+simple = { limit = 10, period = 60 }
+
+# The relay key, CLAIM_KEY, is a secret: `npx wrangler secret put CLAIM_KEY`.
+# It never goes in this file.
