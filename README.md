@@ -40,12 +40,12 @@ what last March's was.
 ## Layout
 
 ```
-crates/accounting-core/   The product: domain, storage, export. No UI.
-crates/accounting-cli/    `pacc` — headless CLI. Debug tool and boundary enforcer.
-app/                      The Flutter app. `app/rust/` is its bridge to the core.
+crates/raven-core/   The product: domain, storage, export. No UI.
+crates/raven-cli/    `pacc` — headless CLI. Debug tool and boundary enforcer.
+app/                 The Flutter app. `app/rust/` is its bridge to the core.
 ```
 
-`accounting-core` never touches a UI framework, an async runtime, a path-discovery
+`raven-core` never touches a UI framework, an async runtime, a path-discovery
 crate, or the system clock. See the crate docs for why — each rule maps to a mobile
 portability failure.
 
@@ -56,8 +56,8 @@ rustup), plus Flutter for the app.
 
 ```sh
 cargo test --workspace                 # core + CLI
-cargo run -p accounting-cli -- --help
-cargo install --path crates/accounting-cli   # installs `pacc`
+cargo run -p raven-cli -- --help
+cargo install --path crates/raven-cli  # installs `pacc`
 ```
 
 ### The Flutter app

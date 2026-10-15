@@ -1,7 +1,7 @@
 [package]
 name = "accounting_bridge"
 version = "0.1.0"
-description = "flutter_rust_bridge shim. Renders accounting-core to Dart; contains no business logic."
+description = "flutter_rust_bridge shim. Renders raven-core to Dart; contains no business logic."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -12,7 +12,7 @@ license.workspace = true
 crate-type = ["cdylib", "staticlib"]
 
 [dependencies]
-accounting-core.workspace = true
+raven-core.workspace = true
 chrono.workspace = true
 # All four flutter_rust_bridge artifacts — this crate, the macros, the Dart
 # package and the codegen binary — must stay on one version. A minor version

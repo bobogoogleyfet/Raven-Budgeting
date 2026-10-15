@@ -1,7 +1,7 @@
 //! The open database, and the path it lives at.
 //!
-//! Path resolution lives here, exactly as it lives in `accounting-cli` and in
-//! the CLI. `accounting-core` is handed a path and never discovers one
+//! Path resolution lives here, exactly as it lives in `raven-cli` and in
+//! the CLI. `raven-core` is handed a path and never discovers one
 //! — boundary rule 1, which exists because path-discovery crates return
 //! meaningless results on Android. The rules below are copied from those two
 //! frontends deliberately: all three must land on the same `pacc.db`, and a
@@ -13,8 +13,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use accounting_core::db::{Db, seed_defaults};
-use accounting_core::service::rates as rates_service;
+use raven_core::db::{Db, seed_defaults};
+use raven_core::service::rates as rates_service;
 
 use crate::error::to_message;
 
@@ -84,7 +84,7 @@ pub async fn open_database(app_data_dir: Option<String>, demo: bool) -> Result<S
     let db = Db::open(&path).map_err(to_message)?;
     seed_defaults(&db).map_err(to_message)?;
     rates_service::ensure_installed(&db).map_err(to_message)?;
-    accounting_core::adopt_published_areas(&db).map_err(to_message)?;
+    raven_core::adopt_published_areas(&db).map_err(to_message)?;
     log::info!("opened {}", path.display());
 
     let open = HANDLE.get_or_init(|| Handle {

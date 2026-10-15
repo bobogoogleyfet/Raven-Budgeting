@@ -11,8 +11,8 @@
 //! reports why it could not happen, and [`install_rate_workbook`] takes a
 //! workbook the user downloaded themselves.
 
-use accounting_core::repo::tax_areas;
-use accounting_core::service::rates as rates_service;
+use raven_core::repo::tax_areas;
+use raven_core::service::rates as rates_service;
 
 use crate::api::db;
 use crate::error::to_message;
@@ -78,7 +78,7 @@ pub async fn refresh_rates() -> Result<RefreshDto, String> {
     }
 
     let quarter = rates_service::wanted_quarter(today);
-    let url = accounting_core::rates::workbook_url(quarter);
+    let url = raven_core::rates::workbook_url(quarter);
     let bytes = match fetch(url.clone()).await {
         Ok(bytes) => bytes,
         Err(problem) => {

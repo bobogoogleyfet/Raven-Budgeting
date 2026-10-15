@@ -8,10 +8,10 @@
 //! Preview and save run the same core code, so the numbers on screen are not
 //! this layer's reading of the receipt: they *are* what will be stored.
 
-use accounting_core::domain::splits::{SplitAmount, SplitDraft};
-use accounting_core::repo::{locations, merchants, tax_areas};
-use accounting_core::service::entry::{self, SubtotalDraft, SubtotalRow};
-use accounting_core::{CategoryId, Money, TxnId};
+use raven_core::domain::splits::{SplitAmount, SplitDraft};
+use raven_core::repo::{locations, merchants, tax_areas};
+use raven_core::service::entry::{self, SubtotalDraft, SubtotalRow};
+use raven_core::{CategoryId, Money, TxnId};
 
 use crate::api::db;
 use crate::error::to_message;
@@ -147,7 +147,7 @@ fn to_draft(dto: SubtotalDraftDto) -> Result<SubtotalDraft, String> {
 
 fn to_preview_dto(
     preview: &entry::TransactionPreview,
-    names: &[accounting_core::Category],
+    names: &[raven_core::Category],
 ) -> PreviewDto {
     PreviewDto {
         subtotal: preview.amounts.subtotal.cents(),
@@ -188,7 +188,7 @@ pub async fn preview_subtotals(draft: SubtotalDraftDto) -> Result<PreviewDto, St
     let preview = entry::preview_subtotals(&db, &draft).map_err(to_message)?;
     // `list_all`, not `list`: the preview's rows can name an archived category
     // and it still has to be labelled.
-    let names = accounting_core::repo::categories::list_all(&db).map_err(to_message)?;
+    let names = raven_core::repo::categories::list_all(&db).map_err(to_message)?;
     Ok(to_preview_dto(&preview, &names))
 }
 
@@ -505,8 +505,8 @@ pub struct RateReleaseDto {
 /// The clock is read here, which is this layer's business and not the core's.
 pub async fn rate_release() -> Result<Option<RateReleaseDto>, String> {
     let db = db::locked()?;
-    let wanted = accounting_core::service::rates::wanted_quarter(chrono::Local::now().date_naive())
-        .to_string();
+    let wanted =
+        raven_core::service::rates::wanted_quarter(chrono::Local::now().date_naive()).to_string();
     Ok(tax_areas::release(&db)
         .map_err(to_message)?
         .map(|r| RateReleaseDto {

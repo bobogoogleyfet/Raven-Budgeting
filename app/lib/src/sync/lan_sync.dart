@@ -4,7 +4,7 @@
 ///
 /// The core already knows how to seal what a peer has not seen into a bundle
 /// and how to apply one it is handed; it is forbidden from doing any
-/// networking at all, for the reasons in `accounting-core`'s rule 1. So this
+/// networking at all, for the reasons in `raven-core`'s rule 1. So this
 /// moves bytes and nothing else: no crypto of its own, no merge policy, no
 /// idea what is inside a bundle. Everything on the wire is already encrypted
 /// under the pairing phrase before this file sees it.

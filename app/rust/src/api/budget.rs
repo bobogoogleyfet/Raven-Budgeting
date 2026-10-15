@@ -1,10 +1,10 @@
 //! The budget, for one month.
 
-use accounting_core::domain::budget_calc::OnTrack;
-use accounting_core::domain::budget_calc::Period;
-use accounting_core::repo::budgets::BudgetLineRecord;
-use accounting_core::service::budgets;
-use accounting_core::{CategoryId, Money, YearMonth};
+use raven_core::domain::budget_calc::OnTrack;
+use raven_core::domain::budget_calc::Period;
+use raven_core::repo::budgets::BudgetLineRecord;
+use raven_core::service::budgets;
+use raven_core::{CategoryId, Money, YearMonth};
 
 use crate::api::db;
 use crate::error::to_message;

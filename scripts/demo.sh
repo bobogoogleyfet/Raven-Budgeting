@@ -53,7 +53,7 @@ DAY="${TODAY##*-}"; DAY=$((10#$DAY))
 PACC="$REPO/target/release/pacc"
 if [ ! -x "$PACC" ]; then
   echo "==> building pacc"
-  cargo build --manifest-path "$REPO/Cargo.toml" -p accounting-cli --release
+  cargo build --manifest-path "$REPO/Cargo.toml" -p raven-cli --release
 fi
 pacc() { "$PACC" --db "$DEMO_DB" "$@"; }
 

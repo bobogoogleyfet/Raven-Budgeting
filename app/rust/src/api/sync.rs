@@ -12,8 +12,8 @@
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use accounting_core::repo::settings;
-use accounting_core::service::sync as sync_service;
+use raven_core::repo::settings;
+use raven_core::service::sync as sync_service;
 
 use crate::api::db;
 use crate::error::to_message;
@@ -24,7 +24,7 @@ use crate::error::to_message;
 /// pairing starts, and a bundle still has to name the peer it was built for —
 /// that name is what a watermark is kept against. Parenthesised so it cannot
 /// collide with a real device name, which is always a uuid. The same constant,
-/// for the same reason, as the one in `accounting-cli`; nothing is ever
+/// for the same reason, as the one in `raven-cli`; nothing is ever
 /// *recorded* under it, see [`mark_delivered`].
 const UNPAIRED: &str = "(unpaired)";
 
@@ -284,10 +284,7 @@ fn rendered(applied: sync_service::Applied) -> AppliedDto {
 ///
 /// `None` out means this database has no peers yet, which is not an error —
 /// it is what the first export of a pairing looks like.
-fn resolve_peer(
-    db: &accounting_core::db::Db,
-    peer: Option<String>,
-) -> Result<Option<String>, String> {
+fn resolve_peer(db: &raven_core::db::Db, peer: Option<String>) -> Result<Option<String>, String> {
     match peer.filter(|p| !p.trim().is_empty()) {
         Some(peer) => Ok(Some(peer)),
         None => sync_service::default_peer(db).map_err(to_message),

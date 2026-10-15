@@ -1,6 +1,6 @@
 //! Listing categories.
 
-use accounting_core::repo::categories;
+use raven_core::repo::categories;
 
 use crate::api::db;
 use crate::error::to_message;
@@ -73,7 +73,7 @@ pub async fn create_category(
     let db = db::locked()?;
     let created = categories::create_with_tax(
         &db,
-        accounting_core::CategoryGroupId::new(group_id),
+        raven_core::CategoryGroupId::new(group_id),
         &name,
         taxable,
     )
