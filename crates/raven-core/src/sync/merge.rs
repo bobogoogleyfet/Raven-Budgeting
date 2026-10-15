@@ -40,6 +40,52 @@
 //! bundle dated `u64::MAX` pinned the clock at `(i64::MAX, u32::MAX)`, where
 //! it could not even count. A day is far more than honest clocks disagree by,
 //! and far less than lets a wrong one do lasting harm.
+//!
+//! # Resending
+//!
+//! "Sent" means handed over — written to a file, or accepted by a relay — and
+//! both are promises somebody else keeps. A relay can lose a bundle; a file
+//! can sit unread. Each change is sent once, so what was in it would never
+//! arrive and nothing would ever say so.
+//!
+//! The peer says so, without meaning to. Every bundle it writes carries what
+//! it has seen of us ([`Bundle::seen`]), and that is directly comparable with
+//! our `sent_through` for it: both are the highest timestamp among the changes
+//! in the bundles between us, whoever authored them. When the acknowledgement
+//! trails, something marked as sent has not arrived.
+//!
+//! Usually it is only on its way: the peer wrote its bundle before it pulled
+//! ours. So a lag is remembered, not acted on — when it was first seen, and
+//! what the peer was waiting for at that moment. The lag ends when the
+//! acknowledgement reaches that mark; bundles sent since are a new lag with a
+//! clock of their own, so a device that is sent something every few minutes
+//! is never judged by the newest one. Only when the peer has gone on sending
+//! for [`RESEND_AFTER_MILLIS`] and still not acknowledged what it was waiting
+//! for does this device rewind `sent_through` for it to the acknowledgement,
+//! so that the next export sends the whole gap again. Measured on the
+//! caller's clock, and only ever when a bundle arrives from that peer: a phone
+//! in a drawer is not lagging, it is asleep, and there is no point resending
+//! to it until it is heard from.
+//!
+//! A high-water mark alone cannot see a hole in the *middle*: if the first of
+//! two bundles is lost, the second's changes carry the mark straight past it.
+//! So each bundle also says where it starts ([`Bundle::since`]), and a
+//! receiver that has not seen as far as that applies what it was given but
+//! leaves its acknowledgement where it was. The sender sees it trailing and,
+//! a week later, sends from there.
+//!
+//! Resending is safe because import already ignores what it has: a change at
+//! a timestamp this device holds is not newer, and it is not a disagreement
+//! either, since it is the very version already here. The cost of a false
+//! alarm — a peer that pushed for a week without ever pulling — is one bundle
+//! of duplicates.
+//!
+//! Each peer is judged on its own row: one device losing a bundle moves
+//! nobody else's watermark. What a rewind cannot do is anything the watermark
+//! itself cannot. Changes are chosen by timestamp, and a change passed on from
+//! a third device keeps the timestamp its author gave it; if that was older
+//! than what had already been sent to a peer, a resend does not pick it up any
+//! more than an ordinary export does.
 
 use crate::db::Db;
 use crate::error::{CoreError, Result};
@@ -57,6 +103,15 @@ use super::{device, hlc::DeviceId};
 /// that a clock set wrong cannot drag its peers anywhere they will not have
 /// caught up with by tomorrow. See *What an import refuses*.
 pub const MAX_AHEAD_MILLIS: u64 = 24 * 60 * 60 * 1000;
+
+/// How long a peer's acknowledgement may trail what was sent to it, while it
+/// goes on sending, before the gap is sent again: a week.
+///
+/// Long enough that a bundle merely in flight — a peer that pushed before it
+/// pulled, a file waiting in a folder over a weekend — is not mistaken for a
+/// lost one; short enough that a lost change is back within the week. See
+/// *Resending*.
+pub const RESEND_AFTER_MILLIS: u64 = 7 * 24 * 60 * 60 * 1000;
 
 /// What applying a bundle did.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -145,6 +200,9 @@ pub fn export(db: &Db, peer: &str, now_millis: u64) -> Result<Bundle> {
         covers,
         seen: seen_from_each(db)?,
         complete: Some(complete),
+        // A mark that does not parse goes as nothing, which the receiver
+        // reads as "everything" — the safe direction to be wrong in.
+        since: since.as_deref().and_then(|text| text.parse().ok()),
         changes,
     })
 }
@@ -342,11 +400,47 @@ fn apply(db: &Db, bundle: &Bundle, ours: &str, now_millis: u64) -> Result<Applie
         }
     }
 
+    record_exchange(
+        db,
+        bundle,
+        acknowledged.as_deref(),
+        already_had.as_deref(),
+        now_millis,
+    )?;
+
+    Ok(out)
+}
+
+/// Bring this device's record of a peer up to date with a bundle from it: how
+/// far we have seen of it, how far it has seen of us, and whether what it has
+/// seen has trailed what we sent for long enough to send it again.
+fn record_exchange(
+    db: &Db,
+    bundle: &Bundle,
+    acknowledged: Option<&str>,
+    already_had: Option<&str>,
+    now_millis: u64,
+) -> Result<()> {
+    // Whether this bundle follows on from the last one we received from them.
+    // One that starts beyond anything we have seen means one in between went
+    // missing. Its changes are applied all the same, but our acknowledgement
+    // stays where it is, so that the sender sees it trailing and sends the
+    // hole again: a high-water mark moved past a hole hides it for good.
+    let follows_on = match &bundle.since {
+        None => true,
+        Some(since) => already_had.is_some_and(|had| since.to_string().as_str() <= had),
+    };
+    let high = if follows_on {
+        bundle.changes.iter().map(|c| c.hlc.to_string()).max()
+    } else {
+        None
+    };
+
     // Their acknowledgement also advances what we have sent them, so the
     // next bundle does not hand a joiner its whole starting copy a second
-    // time. Only ever forward: an acknowledgement older than our own record
-    // is a peer restored from an older backup, not a reason to resend.
-    let high = bundle.changes.iter().map(|c| c.hlc.to_string()).max();
+    // time. Here only ever forward: an acknowledgement that trails is either a
+    // bundle still in flight or one that was lost, and which of the two is
+    // decided below, over days, not on the strength of one bundle.
     db.conn().execute(
         "INSERT INTO sync_peer (device, seen_through, sent_through, synced_at)
          VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
@@ -363,7 +457,71 @@ fn apply(db: &Db, bundle: &Bundle, ours: &str, now_millis: u64) -> Result<Applie
         rusqlite::params![bundle.from, high, acknowledged],
     )?;
 
-    Ok(out)
+    // A release from before acknowledgements says nothing about what it has
+    // seen, which is not the same as having seen nothing, so it is not judged
+    // by it. Every release since writes `complete`, so a bundle with neither
+    // field is one of those.
+    if bundle.complete.is_none() && bundle.seen.is_empty() {
+        return Ok(());
+    }
+    let sent = watermark(db, &bundle.from, "sent_through")?;
+    // After the update above `sent` is never behind the acknowledgement, so
+    // anything but equal means it trails.
+    let trailing = match (sent.as_deref(), acknowledged) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(sent), Some(ack)) => ack < sent,
+    };
+    let now = i64::try_from(now_millis).unwrap_or(i64::MAX);
+
+    if !trailing {
+        db.conn().execute(
+            "UPDATE sync_peer SET lagging_since = NULL, lagging_through = NULL
+              WHERE device = ?1",
+            [&bundle.from],
+        )?;
+        return Ok(());
+    }
+
+    let lag: (Option<i64>, Option<String>) = db.conn().query_row(
+        "SELECT lagging_since, lagging_through FROM sync_peer WHERE device = ?1",
+        [&bundle.from],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    match lag {
+        // What it was waiting for has arrived, and something newer is in
+        // flight behind it. The clock starts again, against what has been
+        // sent as of now.
+        (Some(_), Some(through)) if acknowledged.is_some_and(|ack| ack >= through.as_str()) => {
+            start_lag(db, &bundle.from, now, sent.as_deref())?;
+        }
+        (Some(since), _) => {
+            let waited = u64::try_from(now.saturating_sub(since)).unwrap_or(0);
+            if waited >= RESEND_AFTER_MILLIS {
+                // Lost, not late. Back to what they have acknowledged, so the
+                // next export carries everything after it again; `mark_sent`
+                // moves the mark forward once that bundle is handed over.
+                db.conn().execute(
+                    "UPDATE sync_peer
+                        SET sent_through = ?2, lagging_since = NULL, lagging_through = NULL
+                      WHERE device = ?1",
+                    rusqlite::params![bundle.from, acknowledged],
+                )?;
+            }
+        }
+        (None, _) => start_lag(db, &bundle.from, now, sent.as_deref())?,
+    }
+    Ok(())
+}
+
+/// Note that a peer's acknowledgement was first seen trailing `through` at
+/// `now`.
+fn start_lag(db: &Db, peer: &str, now: i64, through: Option<&str>) -> Result<()> {
+    db.conn().execute(
+        "UPDATE sync_peer SET lagging_since = ?2, lagging_through = ?3 WHERE device = ?1",
+        rusqlite::params![peer, now, through],
+    )?;
+    Ok(())
 }
 
 /// Overwrite the log entry the triggers just wrote with the timestamp the

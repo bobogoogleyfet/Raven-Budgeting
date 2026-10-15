@@ -96,15 +96,31 @@ fn fill(db: &Db) {
     budgets::set_contribution(db, groceries, ym(2026, 6), m(5_000)).expect("contribution");
 }
 
+/// Put a database back at schema 008, after running `first`, so that opening
+/// it again migrates it as an old file would be.
+///
+/// The columns later migrations add are dropped first. Without that, the
+/// migrations after 009 would run again over a table that already has them
+/// and fail — which no real file can do, because none was ever at 008 with
+/// them.
+fn rewind_to_008(db: &Db, first: &str) {
+    raw(db)
+        .execute_batch(&format!(
+            "{first}
+             ALTER TABLE sync_peer DROP COLUMN lagging_since;
+             ALTER TABLE sync_peer DROP COLUMN lagging_through;
+             PRAGMA user_version = 8;"
+        ))
+        .expect("rewind to 008");
+}
+
 /// Turn a database into one whose rows all predate the change log, then open
 /// it with this release — which is what happened to every database that was
 /// in use before 008 and is upgraded now.
 fn as_if_written_before_the_log(path: &Path) -> Db {
     {
         let db = Db::open(path).expect("open");
-        raw(&db)
-            .execute_batch("DELETE FROM sync_change; PRAGMA user_version = 8;")
-            .expect("forget the log");
+        rewind_to_008(&db, "DELETE FROM sync_change;");
     }
     Db::open(path).expect("reopen, migrating")
 }
@@ -200,11 +216,7 @@ fn an_edit_made_after_the_log_existed_keeps_its_real_timestamp() {
         let db = Db::open(&path).expect("open");
         raven_core::db::seed_defaults(&db).expect("seed");
         fill(&db);
-        raw(&db)
-            .execute_batch(
-                "DELETE FROM sync_change WHERE entity <> 'merchant'; PRAGMA user_version = 8;",
-            )
-            .expect("forget most of the log");
+        rewind_to_008(&db, "DELETE FROM sync_change WHERE entity <> 'merchant';");
         count(
             raw(&db),
             "SELECT count(*) FROM sync_change WHERE hlc NOT LIKE '0000000000000000-%'",
@@ -297,12 +309,8 @@ fn a_pair_already_syncing_exchanges_nothing_new_and_disagrees_about_nothing() {
         assert_eq!(sync(&phone, &desk, at(1_000)).0, 1);
         assert_eq!(sync(&desk, &phone, at(2_000)).0, 1);
         assert_eq!(contents(&desk), contents(&phone));
-        raw(&desk)
-            .execute_batch("PRAGMA user_version = 8")
-            .expect("rewind");
-        raw(&phone)
-            .execute_batch("PRAGMA user_version = 8")
-            .expect("rewind");
+        rewind_to_008(&desk, "");
+        rewind_to_008(&phone, "");
     }
 
     // Both upgraded.
@@ -357,9 +365,7 @@ fn a_copy_that_never_sent_anything_offers_its_backfill_harmlessly() {
         let db = Db::open(&desk_path).expect("open");
         raven_core::db::seed_defaults(&db).expect("seed");
         fill(&db);
-        raw(&db)
-            .execute_batch("DELETE FROM sync_change; PRAGMA user_version = 8;")
-            .expect("forget");
+        rewind_to_008(&db, "DELETE FROM sync_change;");
         db.backup(&phone_path).expect("copy onto the phone");
     }
     {

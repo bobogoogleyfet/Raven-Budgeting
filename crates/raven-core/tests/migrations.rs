@@ -66,12 +66,16 @@ const MIGRATION_HASHES: &[(&str, &str)] = &[
         "009_sync_baseline.sql",
         "c794fedbb806d05b949c6defe0d6551b28bacc4321c41166a8fff0733de5f380",
     ),
+    (
+        "010_sync_resend.sql",
+        "105e2a4d67b6de8b15956e2b0ffcf8692985b81dd8bb7cc7e24fed0379b42ee5",
+    ),
 ];
 
 /// `PRAGMA user_version` after `to_latest()`. `rusqlite_migration` sets it to
 /// the number of applied migrations, so this must track `MIGRATION_HASHES`.
 /// `raven doctor` prints it.
-const EXPECTED_USER_VERSION: i64 = 9;
+const EXPECTED_USER_VERSION: i64 = 10;
 
 fn sha256_hex(bytes: &str) -> String {
     let digest = Sha256::digest(bytes.as_bytes());

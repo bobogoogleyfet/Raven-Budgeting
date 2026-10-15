@@ -94,6 +94,22 @@ pub struct Bundle {
     /// older release, which did not say; its bundles are taken as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub complete: Option<bool>,
+    /// Where the sender's record of what it had already handed this receiver
+    /// stood when it wrote this bundle: the bundle carries what changed after
+    /// it. `None` when it had handed over nothing, so this is everything.
+    ///
+    /// The receiver checks it against what it has itself received from the
+    /// sender. A `since` beyond that means a bundle in between never arrived —
+    /// a relay lost it, or a file was never imported — and a high-water mark
+    /// on its own cannot show that: the next bundle's changes would carry the
+    /// mark straight past the hole. So the receiver applies what it was given
+    /// but does not move its acknowledgement, and the sender, seeing the
+    /// acknowledgement trail, sends the gap again (see `merge`, *Resending*).
+    ///
+    /// Optional on the wire, like `seen`: an older release neither writes nor
+    /// reads it, and a bundle without it is taken to follow on from the last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Hlc>,
     /// Ordered oldest first, so applying them in order is applying them in the
     /// order they happened.
     pub changes: Vec<Change>,
@@ -182,6 +198,7 @@ mod tests {
             covers: BTreeMap::new(),
             seen: BTreeMap::new(),
             complete: None,
+            since: None,
             changes,
         }
     }
@@ -245,12 +262,13 @@ mod tests {
         let parsed = parse(older).expect("parse");
         assert!(parsed.seen.is_empty());
         assert_eq!(parsed.complete, None);
+        assert_eq!(parsed.since, None);
 
         // And a bundle with nothing to acknowledge is written in the old shape,
         // so an older reader is handed nothing it has never seen.
         let text = String::from_utf8(render(&bundle(vec![])).expect("render")).expect("utf8");
         assert!(
-            !text.contains("seen") && !text.contains("complete"),
+            !text.contains("seen") && !text.contains("complete") && !text.contains("since"),
             "{text}"
         );
     }

@@ -148,7 +148,9 @@ device, so the sender can tell: when a peer's acknowledgement still trails
 what was marked delivered to it, and has trailed for 7 days while that peer has
 gone on sending, the sender rewinds its watermark for that peer to the
 acknowledgement and sends the gap again. Resending is safe because import
-ignores what it already has.
+ignores what it already has. A bundle also says where it starts (`since`:
+what its sender had already marked delivered), so a peer that never received
+an earlier one does not acknowledge past the hole when a later one arrives.
 
 **What an import refuses.** A bundle is applied in one transaction or not at
 all. A bundle, or a change in it, timestamped more than 24 hours ahead of this
