@@ -1,0 +1,98 @@
+# The sync relay
+
+Devices that cannot reach each other directly — a phone on cellular, a browser
+tab, which has no sockets at all — sync through a relay: a Cloudflare Worker
+with one Durable Object per sync group, run on Cloudflare's free plan by
+whoever owns the books.
+
+The relay is a mailbox and nothing more. Everything it holds is a bundle
+already sealed under the pairing phrase by `raven_core::sync::crypto`, the same
+bytes a sync file contains. It cannot read them, cannot tell one ledger from
+another, and is not trusted to: a relay that lost everything would cost the
+devices nothing but the changes in flight, which they would send again.
+
+## Credentials
+
+Both the mailbox's address and the right to use it come from the pairing
+phrase, so there is no account and nothing to register.
+
+`raven_core::sync::relay::credentials(phrase)` runs Argon2id — the same
+parameters the bundle key uses — over the phrase with the fixed salt
+`raven-relay-v1\0\0` (16 bytes), for 48 bytes of output:
+
+| Bytes | Becomes | Encoded |
+|---|---|---|
+| 0..16 | `mailbox` | 32 lowercase hex characters |
+| 16..48 | `token` | 64 lowercase hex characters |
+
+Neither is the bundle key, and neither yields it: the bundle key is derived
+under a random per-file salt.
+
+The relay stores `sha256(token)` the first time a mailbox is used and requires
+the token on every request after. Knowing the mailbox address without the
+token gets nothing.
+
+## HTTP
+
+Every path is under `/v1/{mailbox}/`, and every request carries
+`Authorization: Bearer {token}`. Device ids are the uuids
+`raven_core::sync::device::id` mints. Bodies of bundles are
+`application/octet-stream`; everything else is JSON.
+
+| Request | Does | Answers |
+|---|---|---|
+| `POST inbox/{to}` with header `X-Raven-From: {from}`, body a bundle | queues a bundle for device `to` | `201 {"id": "…"}` |
+| `GET inbox/{device}` | lists what is waiting for `device`, oldest first | `200 [{"id", "from", "size", "at"}]` |
+| `GET bundle/{id}` | one bundle's bytes | `200` bytes, or `404` |
+| `DELETE bundle/{id}` | drops a bundle once it has been applied | `204`, also when already gone |
+| `PUT invite` with `X-Raven-From`, body a bundle from `export_for_new_device` | offers everything to a device about to join, replacing any earlier offer | `204` |
+| `GET invite` | the offer | `200` bytes, or `404` |
+| `DELETE invite` | withdraws it; the joiner does this once joined | `204` |
+| `GET watch/{device}` | WebSocket; see below | `101` |
+
+`GET /v1/health` answers `200 ok` without a token.
+
+Errors: `400` malformed input, `401` missing or wrong token, `404` unknown
+bundle, `413` a body over 16 MiB, `429` more than 500 bundles waiting for one
+device.
+
+`at` is milliseconds since the epoch, the relay's clock. `id`s sort in the
+order bundles arrived.
+
+CORS allows any origin unless the Worker's `ALLOWED_ORIGINS` variable lists
+them (comma-separated). There are no cookies, so a permissive origin exposes
+nothing the token does not already guard.
+
+### Watching
+
+A browser cannot put a header on a WebSocket, so the token is the first
+message instead: the client sends `{"token": "…"}`, and the relay closes the
+socket with code `4401` if it is wrong. After that the relay sends
+`{"type": "inbox"}` whenever a bundle is posted for that device, and the client
+pulls. A socket that drops is reopened with backoff; nothing is lost while it
+is down, because the inbox is the record and the socket is only a doorbell.
+
+### Keeping
+
+A bundle nobody has fetched in 30 days is deleted, as is an invite after 7, and
+a mailbox untouched for 180 days entirely. The relay is not a backup.
+
+## What a device does
+
+**Push**, for each known peer: export what that peer has not been sent; if it
+carries no changes, stop; `POST` it; on `201`, mark it delivered. A bundle the
+relay has accepted is somewhere the peer can read, which is exactly what
+delivered means.
+
+**Pull**: list the inbox; for each entry in order, fetch it, import it, and
+delete it. A bundle that fails to open (wrong phrase, damaged) is left where it
+is and reported — deleting it would lose its changes, and they are only sent
+once.
+
+**When**: on opening, on coming back to the foreground, whenever the watch
+socket rings, a couple of seconds after a local change, and every five
+minutes while open as a backstop.
+
+**Joining**: the device with the books `PUT`s an invite. The new device,
+given only the phrase, `GET`s it, joins from it, `DELETE`s it, and pushes —
+its first bundle is what introduces it to the device that invited it.
