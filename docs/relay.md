@@ -99,7 +99,11 @@ nothing the token does not already guard.
 
 A browser cannot put an `Authorization` header on a WebSocket, but it can name
 subprotocols, so the token travels there: the client opens the socket with the
-subprotocols `raven.v1` and `bearer.{token}`. The relay checks the token
+subprotocols `raven.v1` and `bearer.{token}`. A native client asks for
+`raven.v1` alone and sends the token as `Authorization: Bearer {token}`
+instead: `dart:io` follows redirects on a socket and copies the subprotocols
+to wherever it lands, but drops `Authorization` once a redirect leaves the
+origin. The relay checks the token
 *before* accepting the upgrade, answers `401` without a socket if it is wrong
 or the mailbox is unclaimed, and echoes back only `raven.v1`. An unauthenticated
 socket is never held open, and a socket never claims a mailbox.

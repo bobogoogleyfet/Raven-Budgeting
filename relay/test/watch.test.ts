@@ -2,9 +2,15 @@ import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { bytes, claimed, newDevice, newMailbox, newToken, relay, stored, stub } from "./helpers";
 
-function upgrade(mailbox: string, device: string, protocols?: string): Promise<Response> {
+function upgrade(
+  mailbox: string,
+  device: string,
+  protocols?: string,
+  authorization?: string,
+): Promise<Response> {
   const headers: Record<string, string> = { Upgrade: "websocket" };
   if (protocols !== undefined) headers["Sec-WebSocket-Protocol"] = protocols;
+  if (authorization !== undefined) headers.Authorization = authorization;
   return relay(`/v1/${mailbox}/watch/${device}`, { headers });
 }
 
@@ -58,6 +64,26 @@ describe("watch", () => {
       expect(res.webSocket).toBeNull();
     }
     expect(await sockets(c.mailbox)).toBe(0);
+  });
+
+  it("takes the token from Authorization too, as a native client sends it", async () => {
+    const c = await claimed();
+    const device = newDevice();
+    const ok = await upgrade(c.mailbox, device, "raven.v1", `Bearer ${c.token}`);
+    expect(ok.status).toBe(101);
+    expect(ok.headers.get("Sec-WebSocket-Protocol")).toBe("raven.v1");
+    ok.webSocket!.accept();
+    ok.webSocket!.close(1000);
+
+    for (const [protocols, authorization] of [
+      ["raven.v1", `Bearer ${newToken()}`],
+      ["raven.v1", `bearer ${c.token}`],
+      [undefined, `Bearer ${c.token}`], // still has to ask for raven.v1
+    ] as const) {
+      const res = await upgrade(c.mailbox, device, protocols, authorization);
+      expect(res.status).toBe(401);
+      expect(res.webSocket).toBeNull();
+    }
   });
 
   it("answers 401 for an unclaimed mailbox, and does not claim it", async () => {

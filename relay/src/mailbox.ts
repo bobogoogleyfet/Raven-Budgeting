@@ -392,9 +392,13 @@ export class Mailbox extends DurableObject<Env> {
   // ---- Watching ------------------------------------------------------------
 
   /**
-   * Open a watch socket. A browser cannot set a header on a WebSocket, so the
-   * token comes as the subprotocol `bearer.{token}` beside `raven.v1`, and is
-   * checked before the upgrade: an unauthenticated socket is never held open.
+   * Open a watch socket. A browser cannot set a header on a WebSocket, so
+   * there the token comes as the subprotocol `bearer.{token}` beside
+   * `raven.v1`. A native client sends it as `Authorization: Bearer` instead,
+   * because `dart:io` follows redirects on a socket and copies the
+   * subprotocols to wherever it is sent, but drops `Authorization` when the
+   * redirect leaves the origin. Either way it is checked before the upgrade:
+   * an unauthenticated socket is never held open.
    */
   private async watch(request: Request, device: string): Promise<Response> {
     if (!DEVICE.test(device)) return text(400, "malformed device id");
@@ -404,7 +408,8 @@ export class Mailbox extends DurableObject<Env> {
     const offered = (request.headers.get("Sec-WebSocket-Protocol") ?? "")
       .split(",")
       .map((p) => p.trim());
-    const token = offered.find((p) => p.startsWith(BEARER))?.slice(BEARER.length);
+    const token =
+      offered.find((p) => p.startsWith(BEARER))?.slice(BEARER.length) ?? bearer(request) ?? undefined;
     if (!offered.includes(PROTOCOL) || token === undefined || !TOKEN.test(token)) {
       return this.unauthorized(request);
     }
