@@ -136,7 +136,10 @@ pub(super) fn run_pull(path: &Path, args: &RelayArgs) -> anyhow::Result<()> {
 /// `raven sync invite`: offer everything here to a device about to join.
 pub(super) fn run_invite(path: &Path, args: &RelayArgs) -> anyhow::Result<()> {
     let db = open_existing(path)?;
-    let phrase = args.phrase()?;
+    // Reused when given, so a group that already has a phrase can invite a
+    // third device into the same mailbox; drawn fresh otherwise. The CLI
+    // stores no phrase, so "the stored one" is whatever the environment says.
+    let (phrase, generated) = args.phrase_or_new()?;
     let url = args.url()?;
     let relay = Relay::new(&url, &phrase)?;
     let me = sync_service::this_device(&db)?;
@@ -149,6 +152,19 @@ pub(super) fn run_invite(path: &Path, args: &RelayArgs) -> anyhow::Result<()> {
         "offered this device's books on the relay ({}), replacing any earlier offer",
         format_bytes(bytes.len())
     );
+    if generated {
+        // Printed, deliberately and only here: it is the one thing the other
+        // device needs, and nothing stores it. Losing it costs a new invite,
+        // not the books.
+        outln!();
+        outln!("The phrase for this sync group, generated just now:");
+        outln!();
+        outln!("  {phrase}");
+        outln!();
+        outln!("Keep it: this device needs it for every push and pull too. Set it as");
+        outln!("RAVEN_SYNC_PHRASE on both devices rather than passing --phrase, which ends up");
+        outln!("in your shell history.");
+    }
     outln!();
     outln!("On the new device, with the same phrase:");
     outln!("  raven sync join --relay {url}");

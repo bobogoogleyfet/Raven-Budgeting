@@ -18,7 +18,12 @@ use assert_cmd::Command;
 use raven_core::sync::relay::credentials;
 use tempfile::TempDir;
 
-const PHRASE: &str = "correct horse battery staple";
+/// A phrase of the kind `raven sync invite` generates. The relay accepts no
+/// other kind.
+const PHRASE: &str = "glider-armchair-drop-down-unwound-saffron-tabasco";
+
+/// Also a relay phrase, and a different one.
+const OTHER_PHRASE: &str = "abacus-zoom-reunion-shirt-glider-tabasco";
 
 // ---------------------------------------------------------------------------
 // The fake relay
@@ -73,6 +78,11 @@ impl FakeRelay {
             .iter()
             .filter(|l| l.starts_with(&format!("{method} ")) && l.contains(part))
             .count()
+    }
+
+    /// How many requests of any kind have been made so far.
+    fn requests(&self) -> usize {
+        self.state.lock().expect("lock").log.len()
     }
 
     fn waiting_for(&self, device: &str) -> usize {
@@ -294,10 +304,11 @@ impl Device {
     /// `raven` with the phrase in the environment and `--relay` appended to
     /// the sync commands that take it.
     fn run(&self, args: &[&str]) -> Run {
-        self.run_with(args, PHRASE)
+        self.run_with(args, Some(PHRASE))
     }
 
-    fn run_with(&self, args: &[&str], phrase: &str) -> Run {
+    /// `None` runs with no phrase in the environment at all.
+    fn run_with(&self, args: &[&str], phrase: Option<&str>) -> Run {
         let mut cmd = Command::cargo_bin("raven").expect("the raven binary must build");
         cmd.arg("--db").arg(&self.db).args(args);
         if args.first() == Some(&"sync")
@@ -306,8 +317,11 @@ impl Device {
             cmd.args(["--relay", &self.relay]);
         }
         // Neither may leak in from the shell running `cargo test`.
-        cmd.env("RAVEN_SYNC_PHRASE", phrase)
-            .env_remove("RAVEN_RELAY");
+        match phrase {
+            Some(phrase) => cmd.env("RAVEN_SYNC_PHRASE", phrase),
+            None => cmd.env_remove("RAVEN_SYNC_PHRASE"),
+        };
+        cmd.env_remove("RAVEN_RELAY");
         let out = cmd.output().expect("run raven");
         Run {
             ok: out.status.success(),
@@ -534,12 +548,66 @@ fn a_different_phrase_finds_no_invite_and_says_why() {
     h.laptop.run(&["sync", "invite"]).expect_ok("sync invite");
     let text = h
         .phone
-        .run_with(&["sync", "join"], "not the phrase")
+        .run_with(&["sync", "join"], Some(OTHER_PHRASE))
         .expect_failure("sync join (wrong phrase)");
     assert!(text.contains("no invite"), "{text}");
     assert!(text.contains("phrase"), "{text}");
-    assert!(!text.contains("not the phrase"), "{text}");
+    assert!(!text.contains(OTHER_PHRASE), "{text}");
     assert!(h.relay.has_invite(), "the real invite is untouched");
+}
+
+#[test]
+fn an_invite_with_no_phrase_generates_one_and_the_new_device_joins_with_it() {
+    let h = Household::new();
+    let text = h
+        .laptop
+        .run_with(&["sync", "invite"], None)
+        .expect_ok("sync invite (no phrase)");
+    // The phrase is the line that is nothing but a relay phrase.
+    let phrase = text
+        .lines()
+        .map(str::trim)
+        .find(|l| raven_core::sync::relay::is_relay_phrase(l) && l.contains('-'))
+        .unwrap_or_else(|| panic!("no generated phrase printed:\n{text}"))
+        .to_string();
+    assert_eq!(
+        raven_core::sync::relay::normalise_phrase(&phrase).expect("valid"),
+        phrase,
+        "printed exactly as it must be used"
+    );
+
+    // Retyped by a person: capitals and spaces. It has to open what the
+    // laptop sealed, so the CLI normalises it before using it for anything.
+    let retyped = phrase.to_uppercase().replace('-', " ");
+    h.phone
+        .run_with(&["sync", "join"], Some(&retyped))
+        .expect_ok("sync join (retyped phrase)");
+    let pulled = h
+        .laptop
+        .run_with(&["sync", "pull"], Some(&phrase))
+        .expect_ok("sync pull");
+    assert!(pulled.contains("pulled 1 bundle"), "{pulled}");
+}
+
+#[test]
+fn a_phrase_somebody_made_up_is_refused_before_anything_is_sent() {
+    let h = Household::paired();
+    let typed = "correct horse battery staple";
+    let before = h.relay.requests();
+    for command in ["push", "pull", "join", "invite"] {
+        let text = h
+            .phone
+            .run_with(&["sync", command], Some(typed))
+            .expect_failure("sync (typed phrase)");
+        assert!(text.contains("generated"), "{command}: {text}");
+        assert!(text.contains("guessed"), "{command}: {text}");
+        assert!(!text.contains(typed), "{command}: {text}");
+    }
+    assert_eq!(
+        h.relay.requests(),
+        before,
+        "nothing reaches the relay under a made-up phrase"
+    );
 }
 
 #[test]

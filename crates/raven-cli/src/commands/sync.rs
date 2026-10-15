@@ -48,6 +48,11 @@ enum SyncCommand {
     ///
     /// Replaces any earlier offer. The new device runs `raven sync join` with
     /// the same relay and the same phrase.
+    ///
+    /// With no phrase given, generates one and prints it: six random words,
+    /// which every device in the group then uses for the relay. A phrase that
+    /// is given has to be one generated this way — on a relay the phrase alone
+    /// opens the mailbox, so one somebody made up is refused.
     Invite(RelayArgs),
     /// Join the sync group whose invite is waiting on a relay.
     ///
@@ -92,9 +97,41 @@ impl RelayArgs {
         Ok(url.trim_end_matches('/').to_string())
     }
 
+    /// The relay phrase, in the one spelling every use of it must share.
+    ///
+    /// Stricter than a file's: only a phrase this app generated is accepted,
+    /// because on a relay the phrase alone opens the mailbox (see
+    /// `raven_core::sync::relay`). It is normalised here, once, and the result
+    /// is used both for the relay's credentials and for sealing — a phrase
+    /// retyped in capitals must open what the original sealed.
     pub(super) fn phrase(&self) -> anyhow::Result<String> {
-        self.phrase.resolve()
+        let given = self.phrase.given()?.context(
+            "the relay needs the phrase `raven sync invite` printed on the device that \
+             invited, and none was given. Pass --phrase, or set RAVEN_SYNC_PHRASE in the \
+             environment (better: an argument is visible in `ps` and in your shell history).",
+        )?;
+        relay_phrase(&given)
     }
+
+    /// [`Self::phrase`], or a newly generated one when none was given, and
+    /// whether it was generated.
+    pub(super) fn phrase_or_new(&self) -> anyhow::Result<(String, bool)> {
+        match self.phrase.given()? {
+            Some(given) => Ok((relay_phrase(&given)?, false)),
+            None => Ok((raven_core::sync::relay::new_phrase(), true)),
+        }
+    }
+}
+
+/// A phrase given for the relay, normalised, or the reason it cannot be one.
+fn relay_phrase(given: &str) -> anyhow::Result<String> {
+    raven_core::sync::relay::normalise_phrase(given).map_err(|e| {
+        anyhow::anyhow!(
+            "{e}.\nA phrase you use for sync files is not enough here: a file also has to be \
+             handed over, and the relay hands it to anyone with the phrase. Leave --phrase and \
+             RAVEN_SYNC_PHRASE unset for `raven sync invite` and it will generate one."
+        )
+    })
 }
 
 /// The environment variable that names the relay.
@@ -151,20 +188,27 @@ impl PhraseArgs {
     /// missing phrase into a process that hangs forever with no output, which
     /// is the least debuggable failure available here.
     fn resolve(&self) -> anyhow::Result<String> {
-        if let Some(phrase) = self.phrase.as_deref().filter(|p| !p.is_empty()) {
-            return Ok(phrase.to_string());
-        }
         // Never echoed, here or anywhere else: an error message is the last
         // place a secret should turn up, because errors get pasted into bug
         // reports.
-        let from_env = non_empty_env(SYNC_PHRASE_ENV).context(
+        self.given()?.context(
             "a sync file needs a pairing phrase, and none was given.\n\
                  Pass --phrase, or set RAVEN_SYNC_PHRASE in the environment \
                  (better: an argument is visible in `ps` and in your shell history).\n\
                  It is the same phrase on both devices, and it is what the file is \
                  encrypted with — nothing can read a bundle whose phrase is lost.",
-        )?;
-        from_env.into_string().map_err(|_| {
+        )
+    }
+
+    /// `--phrase`, else the environment, else `None`.
+    fn given(&self) -> anyhow::Result<Option<String>> {
+        if let Some(phrase) = self.phrase.as_deref().filter(|p| !p.is_empty()) {
+            return Ok(Some(phrase.to_string()));
+        }
+        let Some(from_env) = non_empty_env(SYNC_PHRASE_ENV) else {
+            return Ok(None);
+        };
+        from_env.into_string().map(Some).map_err(|_| {
             anyhow::anyhow!(
                 "RAVEN_SYNC_PHRASE is not valid UTF-8; set it to text both devices can type"
             )
