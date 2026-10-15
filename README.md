@@ -120,7 +120,7 @@ window titled Raven Demo; on Windows the window and the file properties say
 Raven Demo; on macOS the bundle is `com.tannerhathaway.app.demo`. An iOS demo
 also needs the id as a build setting, which the build asks for rather than
 guess — `FLUTTER_XCODE_PRODUCT_BUNDLE_IDENTIFIER=com.tannerhathaway.app.demo`
-(see `app/tool/demo_bundle.sh`).
+(see `scripts/demo_bundle.sh`).
 
 On the desktop the demo keeps its data in `raven-budgeting-demo` beside
 the real `raven-budgeting` directory, and reads `$RAVEN_DEMO_DB` rather

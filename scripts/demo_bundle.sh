@@ -2,7 +2,7 @@
 #
 # Give a RAVEN_DEMO build the demo's bundle id and name, on macOS and iOS.
 #
-# Run by Xcode as the last build phase of Runner in both ios/ and macos/,
+# Run by Xcode as the last build phase of Runner in both app/ios/ and app/macos/,
 # after the Info.plist has been written and before the app is signed.
 #
 # The demo is a separate app, not a mode of this one. Same bundle id means the
