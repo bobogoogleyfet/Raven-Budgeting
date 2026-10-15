@@ -9,7 +9,10 @@
 //! on, byte for byte, is which mailbox a phrase names and what token opens it;
 //! a frontend that worked that out for itself would be one Argon2 parameter
 //! away from a device that silently syncs with nobody. So that part is here,
-//! once.
+//! once — and so, for the same reason, are the rules every frontend must
+//! apply before it talks to a relay at all: which addresses it may reach one
+//! at ([`checked_relay_url`]) and what a relay key looks like
+//! ([`checked_claim_key`]). Both are string checks; neither opens anything.
 //!
 //! # Why the phrase, and nothing else
 //!
@@ -257,6 +260,191 @@ pub fn credentials(phrase: &str) -> Result<RelayCredentials> {
     })
 }
 
+/// A relay's base URL as every frontend must use it, or why it cannot be one.
+///
+/// # The transport rule
+///
+/// `https://` only, except plain `http://` to this machine — `localhost`,
+/// `127.0.0.0/8` or `[::1]` — which is where a relay under development runs.
+/// The bundles are sealed either way, but the bearer token travels in a
+/// header, and anybody who reads it off the wire can list, fetch and delete
+/// everything in the mailbox. A frontend that let `http://` through for one
+/// convenient case would let it through for every one.
+///
+/// # Why the host is parsed, not prefix-matched
+///
+/// `http://localhost.evil.com`, `http://127.0.0.1.evil.com` and
+/// `http://localhost@evil.com` all *start* like a local address and all go
+/// somewhere else. So the authority is taken apart properly: a URL with
+/// user-info is refused outright (it has no business in a relay address, and
+/// it is the classic way to make one host look like another), the port is
+/// split off, and what is left must be exactly `localhost`, a dotted-quad
+/// IPv4 address starting `127.`, or the bracketed IPv6 loopback.
+///
+/// A query or a fragment is refused too: every request appends
+/// `/v1/{mailbox}/…` to this, and a `?` or `#` already in it would swallow
+/// that path. Host names are plain ASCII letters, digits, hyphens and dots —
+/// an internationalised name is given in its `xn--` form.
+///
+/// Comes back trimmed and without a trailing slash, the scheme lowercased.
+/// This is string checking and nothing more: no lookup, no connection (rule
+/// 1). Following redirects is the HTTP client's to refuse, and each frontend
+/// does.
+pub fn checked_relay_url(url: &str) -> Result<String> {
+    let url = url.trim();
+    let refuse = |why: &str| {
+        CoreError::Invalid(format!(
+            "{why}. A relay's address has to start with https:// — plain http:// is \
+             allowed only for a relay on this machine (localhost, 127.0.0.1 or [::1])"
+        ))
+    };
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(refuse(
+            "the relay address has spaces or control characters in it",
+        ));
+    }
+    let (scheme, rest) = url
+        .split_once("://")
+        .ok_or_else(|| refuse("the relay address has no https:// in front"))?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "https" && scheme != "http" {
+        return Err(refuse(&format!("{scheme}:// is not a relay address")));
+    }
+    if rest.contains(['?', '#']) {
+        return Err(refuse(
+            "the relay address has a query or a fragment in it, which every request would \
+             have to go after",
+        ));
+    }
+    let (authority, path) = match rest.find('/') {
+        Some(i) => rest.split_at(i),
+        None => (rest, ""),
+    };
+    if authority.contains('@') {
+        return Err(refuse(
+            "the relay address names a user before the host, which a relay never needs",
+        ));
+    }
+    let host =
+        relay_host(authority).ok_or_else(|| refuse("the relay address has no valid host"))?;
+    if scheme == "http" && !host.is_loopback() {
+        return Err(refuse(
+            "plain http:// would send the relay token across the network unencrypted",
+        ));
+    }
+    let path = path.trim_end_matches('/');
+    Ok(format!("{scheme}://{authority}{path}"))
+}
+
+/// The shortest relay key accepted.
+///
+/// The key is what stops anybody who knows the relay's public address from
+/// opening mailboxes on the owner's storage, so it has to be something nobody
+/// can guess; `openssl rand -hex 32` makes 64 characters. Sixteen is a floor
+/// that catches a word typed by mistake, not a recommendation.
+pub const CLAIM_KEY_MIN: usize = 16;
+
+/// The longest: a header value, not a document.
+pub const CLAIM_KEY_MAX: usize = 512;
+
+/// A relay key as it is sent in `X-Raven-Claim`, or why this is not one.
+///
+/// Trimmed, because it is pasted from a terminal and a trailing newline would
+/// make a right key wrong. Otherwise taken as it is — the relay compares a
+/// hash of it with the one set on Cloudflare, byte for byte — and limited to
+/// printable ASCII with no spaces, which is what a header can carry and what
+/// a generated key looks like. The key itself is never in the message: an
+/// error is the last place a secret should turn up.
+pub fn checked_claim_key(key: &str) -> Result<String> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Err(CoreError::Invalid(
+            "the relay key is empty; it is the CLAIM_KEY secret set on the relay with \
+             `npx wrangler secret put CLAIM_KEY`"
+                .to_string(),
+        ));
+    }
+    if !(CLAIM_KEY_MIN..=CLAIM_KEY_MAX).contains(&key.len()) {
+        return Err(CoreError::Invalid(format!(
+            "a relay key is between {CLAIM_KEY_MIN} and {CLAIM_KEY_MAX} characters, and this \
+             one is {}; it is the CLAIM_KEY secret set on the relay, copied exactly",
+            key.len()
+        )));
+    }
+    if !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(CoreError::Invalid(
+            "a relay key is letters, digits and punctuation with no spaces; this one has \
+             something else in it"
+                .to_string(),
+        ));
+    }
+    Ok(key.to_string())
+}
+
+/// The host of a URL's authority, without its port.
+enum RelayHost {
+    Name(String),
+    V4(std::net::Ipv4Addr),
+    V6(std::net::Ipv6Addr),
+}
+
+impl RelayHost {
+    fn is_loopback(&self) -> bool {
+        match self {
+            RelayHost::Name(name) => name.eq_ignore_ascii_case("localhost"),
+            RelayHost::V4(ip) => ip.octets()[0] == 127,
+            RelayHost::V6(ip) => *ip == std::net::Ipv6Addr::LOCALHOST,
+        }
+    }
+}
+
+/// `None` when the authority is not a host and an optional port.
+fn relay_host(authority: &str) -> Option<RelayHost> {
+    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
+        let (inside, after) = bracketed.split_once(']')?;
+        let port = match after {
+            "" => None,
+            _ => Some(after.strip_prefix(':')?),
+        };
+        (RelayHost::V6(inside.parse().ok()?), port)
+    } else {
+        let (host, port) = match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        };
+        if host.is_empty() {
+            return None;
+        }
+        let parsed = if host.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+            // All digits and dots: an IPv4 address or nothing. `Ipv4Addr`
+            // takes exactly four decimal parts, so `127.1` and `0x7f.0.0.1`,
+            // which some resolvers would read as loopback, are not taken as
+            // anything at all.
+            RelayHost::V4(host.parse().ok()?)
+        } else {
+            let plain = host.split('.').all(|label| {
+                !label.is_empty()
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            });
+            if !plain {
+                return None;
+            }
+            RelayHost::Name(host.to_string())
+        };
+        (parsed, port)
+    };
+    if let Some(port) = port
+        && (port.is_empty()
+            || !port.bytes().all(|b| b.is_ascii_digit())
+            || port.parse::<u16>().is_err())
+    {
+        return None;
+    }
+    Some(host)
+}
+
 /// Lowercase hex, written out rather than taken from a crate for one loop.
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
@@ -485,5 +673,131 @@ mod tests {
     #[test]
     fn an_empty_phrase_is_refused_rather_than_naming_a_public_mailbox() {
         assert!(credentials("").is_err());
+    }
+
+    #[test]
+    fn a_relay_key_is_trimmed_and_otherwise_taken_as_it_is() {
+        let key = "  0123456789abcdef0123456789ABCDEF+/=\n";
+        assert_eq!(
+            checked_claim_key(key).expect("a key"),
+            "0123456789abcdef0123456789ABCDEF+/="
+        );
+    }
+
+    #[test]
+    fn what_cannot_be_a_relay_key_is_refused_without_repeating_it() {
+        for bad in [
+            String::new(),
+            "   ".to_string(),
+            "hunter2".to_string(),
+            "a".repeat(CLAIM_KEY_MAX + 1),
+            "0123456789 abcdef0123".to_string(),
+            "0123456789abcdef\u{e9}".to_string(),
+            "0123456789abcdef\r\nX-Evil: 1".to_string(),
+        ] {
+            let error = checked_claim_key(&bad).expect_err("refused").to_string();
+            if bad.trim().len() > 3 {
+                assert!(!error.contains(bad.trim()), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_relay_is_reached_over_https() {
+        for (given, stored) in [
+            (
+                "https://raven-relay.example.workers.dev",
+                "https://raven-relay.example.workers.dev",
+            ),
+            (
+                "  https://relay.example.dev/  ",
+                "https://relay.example.dev",
+            ),
+            (
+                "HTTPS://relay.example.dev:8443/",
+                "https://relay.example.dev:8443",
+            ),
+            (
+                "https://relay.example.dev/raven/",
+                "https://relay.example.dev/raven",
+            ),
+            ("https://203.0.113.9", "https://203.0.113.9"),
+            ("https://[2001:db8::1]:443", "https://[2001:db8::1]:443"),
+        ] {
+            assert_eq!(checked_relay_url(given).expect(given), stored, "{given}");
+        }
+    }
+
+    #[test]
+    fn plain_http_is_only_for_this_machine() {
+        for local in [
+            "http://localhost:8787",
+            "http://LOCALHOST",
+            "http://127.0.0.1:8787/",
+            "http://127.45.6.7",
+            "http://[::1]:8787",
+            "http://[::1]",
+        ] {
+            assert!(checked_relay_url(local).is_ok(), "{local}");
+        }
+        for remote in [
+            "http://relay.example.dev",
+            "http://192.168.1.20:8787",
+            "http://10.0.0.1",
+            "http://[2001:db8::1]",
+            "http://[::2]",
+            "http://128.0.0.1",
+        ] {
+            let error = checked_relay_url(remote).expect_err(remote).to_string();
+            assert!(error.contains("https://"), "{remote}: {error}");
+        }
+    }
+
+    #[test]
+    fn something_that_only_starts_like_this_machine_is_not_it() {
+        // Prefix checks pass every one of these; each goes somewhere else.
+        for disguised in [
+            "http://localhost.evil.com",
+            "http://localhost.evil.com:8787/",
+            "http://127.0.0.1.evil.com",
+            "http://localhost@evil.com",
+            "http://evil.com@localhost",
+            "http://localhost:80@evil.com",
+            "http://localhostevil.com",
+            "http://127.1",
+            "http://0x7f.0.0.1",
+            "http://[::1].evil.com",
+            "http://[::ffff:127.0.0.1]",
+        ] {
+            assert!(checked_relay_url(disguised).is_err(), "{disguised}");
+        }
+    }
+
+    #[test]
+    fn what_is_not_a_relay_address_at_all_is_refused() {
+        for bad in [
+            "",
+            "   ",
+            "relay.example.dev",
+            "ftp://relay.example.dev",
+            "wss://relay.example.dev",
+            "https://",
+            "https:///v1",
+            "https://:8787",
+            "https://relay.example.dev:",
+            "https://relay.example.dev:99999",
+            "https://relay.example.dev:80a",
+            "https://relay.example.dev?x=1",
+            "https://relay.example.dev/#top",
+            "https://relay .example.dev",
+            "https://relay.exam\nple.dev",
+            "https://relay..example.dev",
+            "https://rélay.example.dev",
+            "https://[::1",
+            "https://[nonsense]",
+            "https://user:pass@relay.example.dev",
+        ] {
+            assert!(checked_relay_url(bad).is_err(), "{bad:?}");
+        }
     }
 }

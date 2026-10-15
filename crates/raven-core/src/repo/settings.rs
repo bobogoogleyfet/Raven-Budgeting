@@ -54,9 +54,30 @@ pub fn set(db: &Db, key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+/// Forget whatever is stored under `key`, so it reads as `None` again.
+///
+/// For a secret a person takes back. Overwriting it with an empty string would
+/// do for most settings, but it leaves every reader to remember that empty
+/// means unset — and one that forgot would send an empty secret rather than
+/// none.
+pub fn remove(db: &Db, key: &str) -> Result<()> {
+    db.conn()
+        .execute("DELETE FROM app_setting WHERE key = ?1", [key])?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_removed_key_reads_as_nothing_again() {
+        let db = db();
+        set(&db, "sync.relay.claim_key", "k").expect("write");
+        remove(&db, "sync.relay.claim_key").expect("remove");
+        assert_eq!(get(&db, "sync.relay.claim_key").expect("read"), None);
+        remove(&db, "sync.relay.claim_key").expect("removing nothing is fine");
+    }
 
     fn db() -> Db {
         Db::open_in_memory().expect("in-memory database")
