@@ -35,7 +35,10 @@ What is different in a browser:
   takes them. From then on the tab keeps up on its own: when it opens, when
   you come back to it, when the relay says something has arrived, and a
   couple of seconds after each change. A build without a relay has no sync,
-  and Settings says so.
+  and Settings says so. A browser has no store for secrets of the kind
+  phones and computers have, so the sync code is kept in the database, in the
+  browser's storage for the site, where anybody who can read that storage can
+  read it too (docs/relay.md, *Credentials*).
 - **Rates come from a file you download.** The Tax Commission's server does
   not allow pages from other sites to read it, and the policy would not let
   the page ask. In Settings, *Import rate workbook…* installs the quarter's

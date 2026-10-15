@@ -41,12 +41,34 @@ The relay stores `sha256(token)` when a mailbox is claimed and requires the
 token on every request after. Knowing the mailbox address without the token
 gets nothing.
 
-The app keeps the phrase, and on the device that started online sync the
-relay key too, in the device's own database (the `app_setting` table), so it
-can sync without asking again. A copy of that database — `raven backup`, a
-backup of the app's data, the file copied anywhere — therefore carries both:
-whoever has the copy can read every bundle in the mailbox, and open new
-mailboxes on the relay. Keep backups as private as the phrase.
+The app has to keep the phrase, so it can sync without asking again, and it
+keeps it out of the database: a copy of the database — `raven backup`, a
+backup of the app's data or of the whole computer, the file copied anywhere —
+would otherwise carry it, and whoever had the copy could read every bundle in
+the mailbox. On phones and computers the phrase goes in the operating
+system's own store for secrets (`app/lib/src/sync/secret_store.dart`): the
+Keychain on iOS and macOS, Keystore-sealed storage on Android, the credential
+store on Windows, and the keyring (GNOME Keyring, KWallet, through libsecret)
+on Linux. On iOS it is kept for this device only, and on Android it is left
+out of backups, so a restored phone joins again rather than bringing the
+phrase with it.
+
+Two places have nowhere better, and there the phrase stays in the database
+(`app_setting`, under `sync.lan.phrase`, the name it had when there was Wi-Fi
+sync): the web build, whose database lives in the browser's own storage
+(docs/web.md), and a computer whose secure storage cannot be used — Linux
+with no keyring running, say. Sync works the same there, and a database backup
+from one of them carries the phrase as it always did. Keep those backups as
+private as the phrase.
+
+A phrase an older release left in the database is moved on the first start
+after an update: copied into the secure storage, read back, and only then
+deleted from the database. If any step fails, it stays where it was and is
+used from there, and the move is tried again at the next start; it is never
+in neither place.
+
+The relay key is never kept at all; see below. Older releases kept it in the
+database too, and the app deletes that copy when it starts.
 
 ### Claiming a mailbox takes the relay key
 
@@ -54,15 +76,20 @@ The relay's address is public — it is compiled into the web app — so if any
 token could claim any unused address, anybody could invent mailboxes and fill
 the owner's free storage until the household's own sync stopped. So opening a
 new mailbox takes a second secret, the **relay key**: random bytes the owner
-sets once on Cloudflare (`npx wrangler secret put CLAIM_KEY`) and types once
-into the device that starts online sync. A request that would claim a mailbox
+sets once on Cloudflare (`npx wrangler secret put CLAIM_KEY`) and types into
+the device that starts online sync, each time a mailbox has to be claimed. A
+request that would claim a mailbox
 carries `X-Raven-Claim: {key}`; the relay compares hashes in constant time and
 refuses the claim with `403` otherwise. A relay with no `CLAIM_KEY` set refuses
 every claim — it fails closed rather than open.
 
-Only the device that starts sync needs the key. A device joining by phrase
-finds the mailbox already claimed and never sends one. The key lives in
-Cloudflare and on that one device; it is never in this repository or in a
+Only the device that starts sync needs the key, and only for that one
+request. A device joining by phrase finds the mailbox already claimed and
+never sends one, and nor does a later invite into the same mailbox. The app
+asks for the key when a claim is due, puts it in that request's header, and
+drops it: it is not in the database, the secure storage, or anything a screen
+holds once the request is done. So the key lives in Cloudflare and with
+whoever owns the books; it is never on a device, in this repository or in a
 build.
 
 A request to an unclaimed mailbox that is not a valid claim is answered `401`
@@ -131,7 +158,9 @@ takes: a phone left in a drawer for two months must still find what was sent
 while it was there, because each change is sent once. The mailbox's caps, not
 an expiry, are what bound the storage. An invite is deleted after 7 days, and
 a mailbox untouched for 180 days entirely — its token hash with it, so the
-next device to use that address must claim it afresh, with the relay key.
+next device to use that address must claim it afresh, with the relay key. The
+app finds that out when an invite is refused with `401`, and asks for the key
+then.
 
 The relay is not a backup, and devices do not trust it to be reliable either:
 see *Resending* below.
@@ -251,8 +280,11 @@ the kind of trouble (`SyncTrouble`, and `troubleOf` for a thrown error), all of
 them in `app/lib/src/screens/settings/sync_wording.dart`.
 
 - **Off**, two buttons. On the device with the books, *Set up sync* asks for
-  the server password — only when it is needed: a device that holds it, or
-  has been in the group before, tries without — offers an invite, and shows
+  the server password whenever the server will need it — always for a new
+  sync code, since that is a new mailbox; a device that has been in the group
+  before tries without, and asks only if the relay answers `401` because it
+  has forgotten the mailbox (*Sync needs to be set up again. Enter the server
+  password.*) — offers an invite, and shows
   the six words once, large, numbered and copyable, with a line saying anyone
   who has them can see the budget. On a new device, *Join with a sync code*
   asks the core whether this device may join before it shows a box to type
@@ -267,7 +299,10 @@ them in `app/lib/src/screens/settings/sync_wording.dart`.
   the numbers stay put, each with when it last synced. *Remove* on one forgets
   it (see **Forgetting a device**) after a confirmation that it is not deleted
   from that device and can join again with the sync code. *Add another
-  device* offers a fresh invite for 7 days, the code behind *Show sync code*;
+  device* offers a fresh invite for 7 days, with no password, the code behind
+  *Show sync code* — unless the relay has dropped the mailbox after 180 days
+  unused, when it asks for the server password and claims the same mailbox
+  again, so the code the other devices hold still works;
   *Turn off sync* stops syncing, after saying nothing is deleted, and keeps
   the phrase.
 
@@ -299,8 +334,9 @@ npx wrangler deploy
 It deploys to `https://raven-relay.<your-subdomain>.workers.dev`. That is the
 address the app is built with — `RAVEN_RELAY=https://… scripts/build-web.sh`
 for the web, `--dart-define=RAVEN_RELAY=…` for anything else — and the relay
-key is typed once, into the device that starts online sync. Neither the key
-nor anything identifying the Cloudflare account belongs in this repository.
+key is typed into the device that starts online sync when it asks, which is
+the only place it goes. Neither the key nor anything identifying the
+Cloudflare account belongs in this repository.
 
 To try it on one machine, `npx wrangler dev --port 8787` serves it on
 `http://localhost:8787`, which is the one place plain http is allowed; put

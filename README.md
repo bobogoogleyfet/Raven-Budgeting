@@ -91,6 +91,13 @@ flutter test integration_test/ -d linux         # calls the real core
 flutter run -d linux
 ```
 
+On Linux the app keeps the sync code in the desktop's keyring, through
+libsecret: building it needs `libsecret-1-dev` (`sudo apt install
+libsecret-1-dev`; `libsecret-devel` on Fedora, `libsecret` on Arch), and
+running it wants a keyring service — GNOME Keyring or KWallet, which a desktop
+session usually starts. Without one the app still syncs, and keeps the code in
+its database as the web build does (see [docs/relay.md](docs/relay.md)).
+
 `app/rust` is a workspace member, so `cargo build --workspace` compiles it —
 but that proves only that it compiles. It is a `cdylib`: nothing links it into
 an application until Flutter's own build runs, so a change there is not tested
