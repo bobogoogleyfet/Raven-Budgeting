@@ -2,9 +2,11 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 import '../sync/lan_sync.dart';
+import '../sync/relay_sync.dart';
 import 'home_area_form.dart';
 import 'settings/browser_storage_note.dart';
 import 'settings/lan_sync_section.dart';
+import 'settings/relay_sync_section.dart';
 import 'settings/sync_section.dart';
 
 /// Settings: the handful of answers the app asked for once and then relied on.
@@ -23,6 +25,7 @@ class SettingsScreen extends StatelessWidget {
     super.key,
     this.databasePath,
     this.lan,
+    this.relay,
     this.browser = kIsWeb,
   });
 
@@ -37,6 +40,9 @@ class SettingsScreen extends StatelessWidget {
   /// is only interested in the rest of the page: the app itself always has one,
   /// because the switch that turns it on has to have something to turn on.
   final LanSync? lan;
+
+  /// The relay service, likewise. In a browser it is the only automatic sync.
+  final RelaySync? relay;
 
   @override
   Widget build(BuildContext context) {
@@ -62,6 +68,11 @@ class SettingsScreen extends StatelessWidget {
             onStandingChanged: lan?.recheckStanding,
           ),
         ),
+        if (relay != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            child: RelaySyncSection(relay: relay!, browser: browser),
+          ),
         if (lan != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),

@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
-import 'src/api.dart' show homeLocation, refreshRates;
+import 'src/api.dart' show homeLocation, localEdits, refreshRates;
 import 'src/browser/browser.dart';
 import 'src/destinations.dart';
 import 'src/rust/api/db.dart';
@@ -18,6 +18,7 @@ import 'src/screens/home_screen.dart';
 import 'src/shell.dart';
 import 'src/sync/lan_sync.dart';
 import 'src/sync/redraw.dart';
+import 'src/sync/relay_sync.dart';
 import 'src/theme.dart';
 
 /// Whether this build is the demo: `--dart-define=RAVEN_DEMO=true`, which is
@@ -120,7 +121,26 @@ Future<void> _start() async {
   final lan = LanSync();
   if (!kIsWeb) unawaited(lan.load());
 
-  runApp(AccountingApp(databasePath: path, configured: configured, lan: lan));
+  // Online sync through the relay, on every platform including the browser —
+  // it is the browser's only automatic sync. Off until somebody starts it or
+  // joins; once on, it needs nobody. It shares the stored phrase with the
+  // Wi-Fi, so when it stores a new one the Wi-Fi service is told to read it.
+  final relay = RelaySync(
+    onPhraseChanged: () async {
+      await lan.reloadSettings();
+      await lan.recheckStanding();
+    },
+  );
+  unawaited(relay.load());
+
+  runApp(
+    AccountingApp(
+      databasePath: path,
+      configured: configured,
+      lan: lan,
+      relay: relay,
+    ),
+  );
 }
 
 class AccountingApp extends StatefulWidget {
@@ -129,6 +149,7 @@ class AccountingApp extends StatefulWidget {
     required this.databasePath,
     required this.configured,
     required this.lan,
+    required this.relay,
   });
 
   final String databasePath;
@@ -137,6 +158,9 @@ class AccountingApp extends StatefulWidget {
   /// than by the settings screen: it has to keep running while the user is
   /// entering an expense, which is precisely when it has something to send.
   final LanSync lan;
+
+  /// Exchanging changes through the relay, for the same reason owned here.
+  final RelaySync relay;
 
   /// Whether the app has been told where home is. Until it has, there is
   /// nothing worth showing: every receipt entered would record no tax.
@@ -161,20 +185,39 @@ class _AccountingAppState extends State<AccountingApp> {
 
   /// Bumped by an exchange that brought something in, so a screen showing a
   /// list is rebuilt when a receipt lands from the other device.
-  late final SyncRedraws _redraws = SyncRedraws(widget.lan.state);
+  late final SyncRedraws _redraws =
+      SyncRedraws([widget.lan.state, widget.relay.state]);
+
+  /// Coming back to the foreground is when a phone has missed things: its
+  /// socket was dropped while it slept.
+  late final AppLifecycleListener _lifecycle =
+      AppLifecycleListener(onResume: widget.relay.resumed);
 
   @override
   void initState() {
     super.initState();
     _redraws.addListener(_onSynced);
+    localEdits.addListener(_onEdited);
+    _lifecycle;
   }
 
   @override
   void dispose() {
+    _lifecycle.dispose();
+    localEdits.removeListener(_onEdited);
     _redraws
       ..removeListener(_onSynced)
       ..dispose();
     super.dispose();
+  }
+
+  /// Something was written on this device — by any screen, since every write
+  /// goes through `api.dart`, which counts them. Both services wait a moment
+  /// before doing anything, so three receipts filed with "Save & New" are one
+  /// exchange rather than three.
+  void _onEdited() {
+    widget.lan.nudge();
+    widget.relay.nudge();
   }
 
   void _onSynced() {
@@ -232,6 +275,7 @@ class _AccountingAppState extends State<AccountingApp> {
       Destination.settings => SettingsScreen(
           databasePath: kIsWeb ? null : widget.databasePath,
           lan: kIsWeb ? null : widget.lan,
+          relay: widget.relay,
         ),
     };
   }
@@ -261,11 +305,8 @@ class _AccountingAppState extends State<AccountingApp> {
     // showing the receipt that was just filed rather than the list from
     // before it.
     if (saved) {
+      // The other devices hear of it from the write itself: see [_onEdited].
       setState(() => _dataVersion++);
-      // The same signal the screens reload on, sent to the other device. It
-      // waits a second before doing anything, so filing three receipts with
-      // "Save & New" is one exchange rather than three.
-      widget.lan.nudge();
     }
     // The form pops `true` when the user chose "Save & Home". Dismissing it any
     // other way — the close button, Back, the system gesture — returns null and
