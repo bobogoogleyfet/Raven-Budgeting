@@ -950,44 +950,6 @@ Future<Applied> joinBundle({
 /// that from a `false`.
 Future<String?> joinRefusal() => rust_sync.canJoin();
 
-/// Whether this device syncs over the local network, and the phrase it does it
-/// with.
-class LanSettings {
-  const LanSettings({required this.enabled, required this.phrase});
-
-  /// Off until somebody turns it on. Discovery announces this device to every
-  /// machine on the Wi-Fi, which is not a thing to start on a user's behalf.
-  final bool enabled;
-
-  /// Empty until a pairing phrase has been set.
-  final String phrase;
-
-  /// Whether there is enough here to actually exchange anything.
-  bool get isRunnable => enabled && phrase.isNotEmpty;
-}
-
-/// What this device has been told about syncing over the local network.
-Future<LanSettings> lanSettings() async {
-  final settings = await rust_sync.lanSync();
-  return LanSettings(enabled: settings.enabled, phrase: settings.phrase);
-}
-
-/// Remember whether to sync over the local network, and with what phrase.
-///
-/// The phrase is stored — the one place in this app where it is. Everywhere
-/// else a human is present at the moment a bundle is written and can type it;
-/// an automatic exchange has nobody to ask, and a phrase held only in memory
-/// would have to be re-typed on both devices after every restart, which is the
-/// same as the feature not existing. It goes in the core's `app_setting`
-/// table: the same file as the ledger it protects, which gives an attacker who
-/// can read it nothing they could not already read, and which is not a synced
-/// entity, so it cannot travel to the other device.
-Future<void> saveLanSettings({
-  required bool enabled,
-  required String phrase,
-}) =>
-    rust_sync.setLanSync(enabled: enabled, phrase: phrase);
-
 /// [exportBundle], or null when the bundle is not worth sending.
 ///
 /// For a push that runs on a timer: posting an empty bundle every few minutes
@@ -1085,7 +1047,7 @@ Future<RelaySettings> relaySettings() async {
 /// the phrase.
 ///
 /// A null [phrase] leaves the stored one alone, which is what every call but
-/// starting and joining wants: the same phrase is the local network's too.
+/// starting and joining wants: turning sync off must not lose the phrase.
 Future<void> saveRelaySettings({
   required bool enabled,
   required String url,

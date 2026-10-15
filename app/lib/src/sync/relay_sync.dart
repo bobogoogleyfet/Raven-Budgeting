@@ -4,10 +4,9 @@
 ///
 /// The relay (`docs/relay.md`, and `relay/` for the server) is a mailbox per
 /// sync group: one device posts a sealed bundle for another, and the other
-/// fetches it when it next looks. This moves those bundles and nothing else,
-/// exactly as `LanSync` does over the Wi-Fi: the core seals, opens and
-/// merges, and has already encrypted everything under the pairing phrase
-/// before this file sees it. The relay sees ciphertext, device ids, sizes and
+/// fetches it when it next looks. This moves those bundles and nothing else:
+/// the core seals, opens and merges, and has already encrypted everything
+/// under the pairing phrase before this file sees it. The relay sees ciphertext, device ids, sizes and
 /// when things happen, and nothing more.
 ///
 /// Somebody types a phrase once — or presses one button on the device with
@@ -27,6 +26,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' show ClientException;
 
 import '../api.dart';
 import 'redraw.dart';
@@ -79,12 +79,99 @@ enum StoredPhrase {
   /// None yet.
   none,
 
-  /// One somebody typed for the Wi-Fi. Fine there, refused by the relay: on a
-  /// relay the phrase alone opens the mailbox, so it has to be unguessable.
+  /// One somebody typed — for the CLI's file sync, or for Wi-Fi sync in an
+  /// older release. Refused by the relay: on a relay the phrase alone opens the
+  /// mailbox, so it has to be unguessable.
   typed,
 
-  /// One this app generated. The relay's, and the Wi-Fi's too.
+  /// One this app generated.
   generated,
+}
+
+/// What kind of trouble sync is in, for a screen to say in its own words.
+///
+/// [RelaySyncState.problem] and the exceptions keep the technical sentence —
+/// the status, what was being asked for — for tests, logs and parity with the
+/// CLI. Somebody looking at Settings needs to know what happened and what to
+/// do, and that is decided by the kind, never by parsing the sentence.
+enum SyncTrouble {
+  /// This build has no relay, and none has been set here.
+  unavailable,
+
+  /// The relay could not be reached at all: offline, or it timed out.
+  offline,
+
+  /// The relay answered, but failed or is slowing down (5xx, 429).
+  serverTrouble,
+
+  /// The relay's storage for this sync group is full (507).
+  serverFull,
+
+  /// The relay refused this device's token (401): the sync group was never
+  /// claimed, or was claimed with another one.
+  notAccepted,
+
+  /// The relay key was wrong (403).
+  wrongPassword,
+
+  /// The address does not point at a relay (404, a redirect, a request it
+  /// calls malformed).
+  wrongAddress,
+
+  /// Something arrived that would not open here.
+  cannotOpen,
+
+  /// The stored phrase is not one the relay can use; joining again fixes it.
+  needsJoinAgain,
+
+  /// Particular devices could not be sent to: see
+  /// [RelaySyncState.peerTroubles].
+  devices,
+
+  /// A device the relay will not take more for: its inbox is full, which
+  /// means it has not synced in a long time (429 on a post to it).
+  deviceFull,
+
+  /// Anything else.
+  other,
+}
+
+/// The kind of trouble [error] is: a [RelayException] by its status, a
+/// [RelayJoinException] by what it wraps, a network failure as
+/// [SyncTrouble.offline].
+SyncTrouble troubleOf(Object error) {
+  if (error is RelayJoinException) {
+    final cause = error.cause;
+    return cause == null ? SyncTrouble.other : troubleOf(cause);
+  }
+  if (error is ClientException || error is TimeoutException) {
+    return SyncTrouble.offline;
+  }
+  if (error is! RelayException) return SyncTrouble.other;
+  if (error.message == _notConfigured) return SyncTrouble.unavailable;
+  if (error.message == _phraseReplaced) return SyncTrouble.needsJoinAgain;
+  return switch (error.status) {
+    null => SyncTrouble.other,
+    401 => SyncTrouble.notAccepted,
+    403 => SyncTrouble.wrongPassword,
+    507 => SyncTrouble.serverFull,
+    429 => SyncTrouble.serverTrouble,
+    >= 500 && < 600 => SyncTrouble.serverTrouble,
+    400 || 404 => SyncTrouble.wrongAddress,
+    >= 300 && < 400 => SyncTrouble.wrongAddress,
+    _ => SyncTrouble.other,
+  };
+}
+
+/// A sentence for whoever is debugging, and the kind of trouble it is.
+@immutable
+class _Problem {
+  const _Problem(this.text, this.kind);
+
+  _Problem.of(Object error) : this('$error', troubleOf(error));
+
+  final String text;
+  final SyncTrouble kind;
 }
 
 /// Everything a screen needs to say about relay sync. Never the phrase.
@@ -101,11 +188,14 @@ class RelaySyncState implements SyncArrivals {
     this.lastApplied,
     this.lastAt,
     this.problem,
+    this.trouble,
+    this.syncing = false,
     this.stuck = 0,
     this.halted = false,
     this.thisDevice,
     this.devices = const <PeerSummary>[],
     this.peerProblems = const <String, String>{},
+    this.peerTroubles = const <String, SyncTrouble>{},
   });
 
   /// The switch, which is not the same as working: see [problem].
@@ -140,8 +230,15 @@ class RelaySyncState implements SyncArrivals {
   @override
   final DateTime? lastAt;
 
-  /// What is going wrong, in a sentence, or null.
+  /// What is going wrong, in a sentence, or null. Technical: a screen says
+  /// [trouble] in its own words instead.
   final String? problem;
+
+  /// What kind of trouble [problem] is; set whenever it is.
+  final SyncTrouble? trouble;
+
+  /// Whether a sync is running right now.
+  final bool syncing;
 
   /// Bundles waiting on the relay that would not open here, left there so
   /// nothing in them is lost.
@@ -164,6 +261,9 @@ class RelaySyncState implements SyncArrivals {
   /// refused; the others are still sent to.
   final Map<String, String> peerProblems;
 
+  /// The kind of each of [peerProblems], by device.
+  final Map<String, SyncTrouble> peerTroubles;
+
   bool get configured => address.isNotEmpty;
 
   RelaySyncState copyWith({
@@ -177,12 +277,15 @@ class RelaySyncState implements SyncArrivals {
     Applied? lastApplied,
     DateTime? lastAt,
     String? problem,
+    SyncTrouble? trouble,
     bool clearProblem = false,
+    bool? syncing,
     int? stuck,
     bool? halted,
     String? thisDevice,
     List<PeerSummary>? devices,
     Map<String, String>? peerProblems,
+    Map<String, SyncTrouble>? peerTroubles,
   }) {
     return RelaySyncState(
       enabled: enabled ?? this.enabled,
@@ -195,11 +298,14 @@ class RelaySyncState implements SyncArrivals {
       lastApplied: lastApplied ?? this.lastApplied,
       lastAt: lastAt ?? this.lastAt,
       problem: clearProblem ? null : (problem ?? this.problem),
+      trouble: clearProblem ? null : (trouble ?? this.trouble),
+      syncing: syncing ?? this.syncing,
       stuck: stuck ?? this.stuck,
       halted: halted ?? this.halted,
       thisDevice: thisDevice ?? this.thisDevice,
       devices: devices ?? this.devices,
       peerProblems: peerProblems ?? this.peerProblems,
+      peerTroubles: peerTroubles ?? this.peerTroubles,
     );
   }
 }
@@ -220,10 +326,14 @@ enum RelayJoinProblem {
 }
 
 class RelayJoinException implements Exception {
-  const RelayJoinException(this.kind, this.message);
+  const RelayJoinException(this.kind, this.message, {this.cause});
 
   final RelayJoinProblem kind;
   final String message;
+
+  /// What failed underneath, for [RelayJoinProblem.failed]: so a screen can
+  /// tell an unreachable relay from a wrong address — see [troubleOf].
+  final Object? cause;
 
   @override
   String toString() => message;
@@ -271,7 +381,6 @@ class RelaySync {
     this.forget = forgetPeer,
     RelayTransportFactory? openTransport,
     this.defaultAddress = builtInRelay,
-    this.onPhraseChanged,
     this.settleFor = const Duration(seconds: 2),
     this.catchUpEvery = const Duration(minutes: 5),
     Duration Function(int attempt)? backoff,
@@ -281,7 +390,7 @@ class RelaySync {
         _backoffArg = backoff;
 
   /// Every call out of this object is injectable and defaults to the real
-  /// thing, as `LanSync`'s are: a test has no Rust behind it and no relay.
+  /// thing: a test has no Rust behind it and no relay.
   final RelaySettingsLoader loadSettings;
   final RelaySettingsSaver saveSettings;
   final RelayStatusLoader loadStatus;
@@ -302,10 +411,6 @@ class RelaySync {
 
   /// The relay used when none has been set on this device.
   final String defaultAddress;
-
-  /// Called after this service stored a new phrase, so the Wi-Fi service —
-  /// which shares it — stops sealing with the old one.
-  final Future<void> Function()? onPhraseChanged;
 
   /// How long a burst of local edits settles into one push.
   final Duration settleFor;
@@ -348,7 +453,7 @@ class RelaySync {
 
   /// Everything that touches the database or the relay, one at a time.
   ///
-  /// As over the Wi-Fi: two overlapping runs would interleave an export with
+  /// Two overlapping runs would interleave an export with
   /// an import, and post a bundle whose watermark had not caught up.
   Future<void> _turn = Future<void>.value();
 
@@ -366,7 +471,9 @@ class RelaySync {
       await _refreshDevices();
       if (settings.enabled) _start();
     } catch (error) {
-      _publish((s) => s.copyWith(problem: '$error'));
+      _publish(
+        (s) => s.copyWith(problem: '$error', trouble: SyncTrouble.other),
+      );
     }
   }
 
@@ -376,8 +483,7 @@ class RelaySync {
   ///
   /// The phrase is the one already stored if it is one this app generated —
   /// starting again after turning off must not strand the devices that
-  /// joined — and a new one otherwise, which replaces a phrase typed for the
-  /// Wi-Fi.
+  /// joined — and a new one otherwise.
   ///
   /// [claimKey] is the relay key; it is kept on this device, for a later
   /// invite, and is needed only when the mailbox is new.
@@ -403,7 +509,6 @@ class RelaySync {
       await saveSettings(enabled: true, url: address.toString(), phrase: phrase);
       final now = await loadSettings();
       await _publishSettings(now);
-      if (!kept) await onPhraseChanged?.call();
       _start();
       return phrase;
     });
@@ -448,8 +553,15 @@ class RelaySync {
         // A phrase nobody has started sync with names an unclaimed mailbox,
         // which the relay answers 401 — to a joiner, the same as no invite.
         if (error.status != 401) {
-          throw RelayJoinException(RelayJoinProblem.failed, error.message);
+          throw RelayJoinException(
+            RelayJoinProblem.failed,
+            error.message,
+            cause: error,
+          );
         }
+      } catch (error) {
+        // Most often unreachable, which [troubleOf] can tell from the cause.
+        throw RelayJoinException(RelayJoinProblem.failed, '$error', cause: error);
       }
       if (invite == null) {
         throw const RelayJoinException(RelayJoinProblem.noInvite, _noInvite);
@@ -462,6 +574,7 @@ class RelaySync {
         throw RelayJoinException(
           RelayJoinProblem.failed,
           'Could not join from the invite: $error',
+          cause: error,
         );
       }
 
@@ -481,7 +594,6 @@ class RelaySync {
       // by the ordinary push rather than lost.
       await saveSettings(enabled: true, url: address.toString(), phrase: phrase);
       await _publishSettings(await loadSettings());
-      await onPhraseChanged?.call();
 
       // The introduction: this device's first bundle back, sent though it
       // is usually empty. It is the only way the device that invited learns
@@ -528,8 +640,8 @@ class RelaySync {
     return settings.phrase;
   }
 
-  /// Stop syncing online. The phrase stays — the Wi-Fi uses it, and turning
-  /// this back on must not strand the devices that joined.
+  /// Stop syncing online. The phrase stays: turning this back on must not
+  /// strand the devices that joined.
   Future<void> turnOff() {
     return _exclusive(() async {
       final settings = await loadSettings();
@@ -614,6 +726,9 @@ class RelaySync {
           peerProblems: Map<String, String>.unmodifiable(
             Map<String, String>.of(s.peerProblems)..remove(device),
           ),
+          peerTroubles: Map<String, SyncTrouble>.unmodifiable(
+            Map<String, SyncTrouble>.of(s.peerTroubles)..remove(device),
+          ),
         ),
       );
       _publishProblem();
@@ -691,18 +806,29 @@ class RelaySync {
     if (!settings.enabled) return;
     if (await _kindOf(settings.phrase) != StoredPhrase.generated) {
       _closeWatch();
-      _publish((s) => s.copyWith(problem: _phraseReplaced));
+      _publish(
+        (s) => s.copyWith(
+          problem: _phraseReplaced,
+          trouble: SyncTrouble.needsJoinAgain,
+        ),
+      );
       return;
     }
     final address = _address(settings);
     if (address == null) {
-      _publish((s) => s.copyWith(problem: _notConfigured));
+      _publish(
+        (s) => s.copyWith(
+          problem: _notConfigured,
+          trouble: SyncTrouble.unavailable,
+        ),
+      );
       return;
     }
 
     final phrase = settings.phrase;
     var stuck = _state.value.stuck;
     var reached = false;
+    _publish((s) => s.copyWith(syncing: true));
     try {
       final transport = await _transportFor(address, phrase);
       if (push) {
@@ -714,22 +840,28 @@ class RelaySync {
           stuck = pulled.stuck;
           _report(applied: pulled.applied);
           reached = true;
-          return pulled.problem;
+          final said = pulled.problem;
+          return said == null ? null : _Problem(said, SyncTrouble.cannotOpen);
         });
       }
     } catch (error) {
-      _pushProblem = '$error';
+      _pushProblem = _Problem.of(error);
     }
     await _refreshDevices();
-    if (_state.value.halted) return;
+    if (_state.value.halted) {
+      _publish((s) => s.copyWith(syncing: false));
+      return;
+    }
     final problem = _problemNow();
     _publish(
       (s) => s.copyWith(
         lastSyncAt: (reached && _pushProblem == null) || (!pull && problem == null)
             ? DateTime.now()
             : null,
-        problem: problem,
+        problem: problem?.text,
+        trouble: problem?.kind,
         clearProblem: problem == null,
+        syncing: false,
         stuck: stuck,
       ),
     );
@@ -737,20 +869,33 @@ class RelaySync {
 
   /// What went wrong with the last push, and with the last pull. Kept apart
   /// so a pull that worked does not hide a push that did not.
-  String? _pushProblem;
-  String? _pullProblem;
+  _Problem? _pushProblem;
+  _Problem? _pullProblem;
 
-  /// The one sentence the section leads with: the push's or the pull's
-  /// problem, else what is wrong with particular devices.
-  String? _problemNow() {
-    final peers = _state.value.peerProblems.values;
-    return _pushProblem ?? _pullProblem ?? (peers.isEmpty ? null : peers.join(' '));
+  /// The one problem the section leads with: the push's or the pull's, else
+  /// what is wrong with particular devices.
+  _Problem? _problemNow() {
+    final mine = _pushProblem ?? _pullProblem;
+    if (mine != null) return mine;
+    final state = _state.value;
+    if (state.peerProblems.isEmpty) return null;
+    final kinds = state.peerTroubles.values.toSet();
+    return _Problem(
+      state.peerProblems.values.join(' '),
+      kinds.length == 1 ? kinds.single : SyncTrouble.devices,
+    );
   }
 
   void _publishProblem() {
     if (_state.value.halted) return;
     final problem = _problemNow();
-    _publish((s) => s.copyWith(problem: problem, clearProblem: problem == null));
+    _publish(
+      (s) => s.copyWith(
+        problem: problem?.text,
+        trouble: problem?.kind,
+        clearProblem: problem == null,
+      ),
+    );
   }
 
   /// Read the list of devices again. Not worth a problem of its own if it
@@ -766,15 +911,15 @@ class RelaySync {
   }
 
   /// Run one half of a sync, returning what went wrong with it, if anything.
-  Future<String?> _attempt(Future<Object?> Function() half) async {
+  Future<_Problem?> _attempt(Future<Object?> Function() half) async {
     try {
       final said = await half();
-      return said is String ? said : null;
+      return said is _Problem ? said : null;
     } on RelayException catch (error) {
       if (error.status == 401) _halt(error.message);
-      return error.message;
+      return _Problem.of(error);
     } catch (error) {
-      return '$error';
+      return _Problem.of(error);
     }
   }
 
@@ -798,9 +943,14 @@ class RelaySync {
   Future<Map<String, String>> _push(String phrase, RelayTransport transport) async {
     final status = await loadStatus();
     final failed = <String, String>{};
+    final failedKinds = <String, SyncTrouble>{};
     // What was said about a peer stands until it is delivered to, or gone.
     final problems = <String, String>{
       for (final entry in _state.value.peerProblems.entries)
+        if (status.peers.contains(entry.key)) entry.key: entry.value,
+    };
+    final kinds = <String, SyncTrouble>{
+      for (final entry in _state.value.peerTroubles.entries)
         if (status.peers.contains(entry.key)) entry.key: entry.value,
     };
     try {
@@ -812,6 +962,8 @@ class RelaySync {
         } on RelayException catch (error) {
           if (!_aboutOnePeer(error)) rethrow;
           failed[peer] = _peerProblem(peer, error);
+          failedKinds[peer] =
+              error.status == 429 ? SyncTrouble.deviceFull : SyncTrouble.devices;
           continue;
         }
         // Only now: a bundle the relay has accepted is somewhere the peer can
@@ -820,11 +972,16 @@ class RelaySync {
         // yet reached.
         await markSent(peer: peer, phrase: phrase, bytes: bytes);
         problems.remove(peer);
+        kinds.remove(peer);
       }
     } finally {
       problems.addAll(failed);
+      kinds.addAll(failedKinds);
       _publish(
-        (s) => s.copyWith(peerProblems: Map<String, String>.unmodifiable(problems)),
+        (s) => s.copyWith(
+          peerProblems: Map<String, String>.unmodifiable(problems),
+          peerTroubles: Map<String, SyncTrouble>.unmodifiable(kinds),
+        ),
       );
     }
     return failed;
@@ -851,7 +1008,7 @@ class RelaySync {
           'will hold, so no more can be left for it — it may no longer be '
           'syncing. What it has not been sent waits here and goes once it '
           'catches up. If it was lost, sold or reset, you can forget it in '
-          'Settings, under Online → Devices.',
+          'Settings, under Sync → Your devices.',
       413 => 'The bundle for the device $name is larger than the relay '
           'accepts (16 MiB), so it was not sent (413).',
       _ => 'Could not leave a bundle for the device $name. ${error.message}',
@@ -978,7 +1135,13 @@ class RelaySync {
   void _halt(String why) {
     _stop();
     _publish(
-      (s) => s.copyWith(halted: true, problem: why, connected: false),
+      (s) => s.copyWith(
+        halted: true,
+        problem: why,
+        trouble: SyncTrouble.notAccepted,
+        syncing: false,
+        connected: false,
+      ),
     );
   }
 
@@ -1097,6 +1260,7 @@ const String _noInvite = 'Nothing is waiting under that phrase. It may be '
     'device sends a fresh one.';
 
 const String _phraseReplaced = 'The pairing phrase stored here is not one '
-    'this app generated — it was replaced, probably in Over Wi-Fi below — and '
-    'the relay needs a generated one. Join again with the phrase from the '
-    'device that started online sync.';
+    'this app generated — it was typed in, for file sync or an older Wi-Fi '
+    'sync — and the '
+    'relay needs a generated one. Join again with the phrase from the device '
+    'that started online sync.';

@@ -34,6 +34,7 @@ class FakeRelay implements RelayTransport {
   final Map<String, int> refuseFor = <String, int>{};
   int? inboxStatus;
   int? getInviteStatus;
+  int? putInviteStatus;
 
   /// What opening the watch socket does: throws this, if set.
   Object? watchError;
@@ -118,6 +119,12 @@ class FakeRelay implements RelayTransport {
     String? claimKey,
   }) async {
     log.add('PUT invite');
+    if (putInviteStatus != null) {
+      throw RelayException(
+        relayStatusMessage(putInviteStatus!, 'the invite', 'relay'),
+        status: putInviteStatus,
+      );
+    }
     invite = bytes;
     inviteFrom = from;
     claimKeySeen = claimKey;
@@ -233,7 +240,6 @@ class RelayBench {
   final FakeRelay relay = FakeRelay();
   final List<String> core = <String>[];
   final List<Duration> waits = <Duration>[];
-  int phraseChanges = 0;
 
   /// Every set of credentials a transport was made with.
   final List<RelayCredentials> credentials = <RelayCredentials>[];
@@ -320,7 +326,6 @@ class RelayBench {
       return relay;
     },
     defaultAddress: defaultAddress,
-    onPhraseChanged: () async => phraseChanges++,
     settleFor: const Duration(milliseconds: 20),
     catchUpEvery: const Duration(minutes: 5),
     backoff: (attempt) {

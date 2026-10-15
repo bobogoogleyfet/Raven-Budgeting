@@ -16,7 +16,6 @@ import 'src/screens/inbox_screen.dart';
 import 'src/screens/settings_screen.dart';
 import 'src/screens/home_screen.dart';
 import 'src/shell.dart';
-import 'src/sync/lan_sync.dart';
 import 'src/sync/redraw.dart';
 import 'src/sync/relay_sync.dart';
 import 'src/theme.dart';
@@ -108,36 +107,18 @@ Future<void> _start() async {
     }());
   }
 
-  // Started before the first frame so a device that was told to sync is
-  // already announcing itself by the time anybody looks at a screen, and so
-  // whatever the other device did while this one was closed is on its way in.
-  // Not awaited, for the same reason the rate refresh is not: a Wi-Fi that
-  // will not carry a broadcast must cost nothing at launch, and the settings
-  // screen reports whatever went wrong.
-  //
-  // Never started in a browser, which has no sockets to broadcast on or
-  // listen with. The object still exists, because the app hangs its redraws
-  // off it; left unloaded it is switched off and does nothing.
-  final lan = LanSync();
-  if (!kIsWeb) unawaited(lan.load());
-
-  // Online sync through the relay, on every platform including the browser —
-  // it is the browser's only automatic sync. Off until somebody starts it or
-  // joins; once on, it needs nobody. It shares the stored phrase with the
-  // Wi-Fi, so when it stores a new one the Wi-Fi service is told to read it.
-  final relay = RelaySync(
-    onPhraseChanged: () async {
-      await lan.reloadSettings();
-      await lan.recheckStanding();
-    },
-  );
+  // Sync, on every platform including the browser. Off until somebody sets
+  // it up or joins; once on, it needs nobody. Started before the first frame
+  // so whatever the other devices did while this one was closed is already
+  // on its way in, and not awaited: the settings screen reports whatever
+  // went wrong.
+  final relay = RelaySync();
   unawaited(relay.load());
 
   runApp(
     AccountingApp(
       databasePath: path,
       configured: configured,
-      lan: lan,
       relay: relay,
     ),
   );
@@ -148,18 +129,14 @@ class AccountingApp extends StatefulWidget {
     super.key,
     required this.databasePath,
     required this.configured,
-    required this.lan,
     required this.relay,
   });
 
   final String databasePath;
 
-  /// Exchanging changes with the other device over Wi-Fi. Owned here rather
-  /// than by the settings screen: it has to keep running while the user is
-  /// entering an expense, which is precisely when it has something to send.
-  final LanSync lan;
-
-  /// Exchanging changes through the relay, for the same reason owned here.
+  /// Keeping the other devices up to date. Owned here rather than by the
+  /// settings screen: it has to keep running while the user is entering an
+  /// expense, which is precisely when it has something to send.
   final RelaySync relay;
 
   /// Whether the app has been told where home is. Until it has, there is
@@ -186,7 +163,7 @@ class _AccountingAppState extends State<AccountingApp> {
   /// Bumped by an exchange that brought something in, so a screen showing a
   /// list is rebuilt when a receipt lands from the other device.
   late final SyncRedraws _redraws =
-      SyncRedraws([widget.lan.state, widget.relay.state]);
+      SyncRedraws([widget.relay.state]);
 
   /// Coming back to the foreground is when a phone has missed things: its
   /// socket was dropped while it slept.
@@ -212,13 +189,10 @@ class _AccountingAppState extends State<AccountingApp> {
   }
 
   /// Something was written on this device — by any screen, since every write
-  /// goes through `api.dart`, which counts them. Both services wait a moment
-  /// before doing anything, so three receipts filed with "Save & New" are one
+  /// goes through `api.dart`, which counts them. Sync waits a moment before
+  /// doing anything, so three receipts filed with "Save & New" are one
   /// exchange rather than three.
-  void _onEdited() {
-    widget.lan.nudge();
-    widget.relay.nudge();
-  }
+  void _onEdited() => widget.relay.nudge();
 
   void _onSynced() {
     if (mounted) setState(() => _dataVersion++);
@@ -270,11 +244,9 @@ class _AccountingAppState extends State<AccountingApp> {
       Destination.expenses => const ExpensesScreen(),
       Destination.budget => const BudgetScreen(),
       Destination.inbox => const InboxScreen(),
-      // In a browser the path is a name inside IndexedDB that nobody can open,
-      // and there is no local network to sync over.
+      // In a browser the path is a name inside IndexedDB that nobody can open.
       Destination.settings => SettingsScreen(
           databasePath: kIsWeb ? null : widget.databasePath,
-          lan: kIsWeb ? null : widget.lan,
           relay: widget.relay,
         ),
     };

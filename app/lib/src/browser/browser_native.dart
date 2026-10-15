@@ -3,7 +3,6 @@
 library;
 
 import 'dart:io';
-import 'dart:typed_data' show Uint8List;
 
 import 'package:path_provider/path_provider.dart';
 
@@ -32,47 +31,8 @@ Future<String?> appDataDirectory() async => Platform.isAndroid || Platform.isIOS
     ? (await getApplicationSupportDirectory()).path
     : null;
 
-/// What goes between a directory and a file name here.
-String get pathSeparator => Platform.pathSeparator;
-
-/// Where to suggest writing a bundle.
-///
-/// `path_provider`, not a guess: only the platform knows where a user's
-/// documents are, and on Android the answer is not a path any rule could
-/// derive.
-Future<String> documentsDirectory() async =>
-    (await getApplicationDocumentsDirectory()).path;
-
-/// Write a bundle that did not exist a moment ago.
-///
-/// Refuses to overwrite, exactly as `raven sync export` does: a file you cannot
-/// get back is data until its owner says otherwise, and the one thing a stale
-/// sync file looks like is a fresh one. `dart:io` has no exclusive-create
-/// mode, so the check is a courtesy rather than a lock — two exports racing
-/// for one name is not a case worth more machinery than that.
-///
-/// `flush: true` because the caller marks the bundle delivered on the strength
-/// of this returning, and "the bytes are in the page cache" is not the same
-/// promise as "the bytes are on the stick you are about to pull out".
-Future<void> writeNewFile(String path, Uint8List bytes) async {
-  final file = File(path);
-  if (await file.exists()) {
-    throw '$path already exists, and a sync file is never overwritten. '
-        'Give this one another name, or delete that one first.';
-  }
-  await file.parent.create(recursive: true);
-  await file.writeAsBytes(bytes, flush: true);
-}
-
-/// Read a bundle off disk.
-Future<Uint8List> readFileBytes(String path) => File(path).readAsBytes();
-
-/// Never reached: a native build writes to a path the user typed. Here so the
-/// two halves of the seam agree on their shape, and loud if that ever changes.
-Future<void> downloadFile(String name, Uint8List bytes) =>
-    throw UnsupportedError('Downloads exist only in a browser.');
-
-/// Never reached, for the same reason as [downloadFile].
+/// Never reached: only a page has a browser file picker. Here so the two
+/// halves of the seam agree on their shape, and loud if that ever changes.
 Future<PickedFile?> pickFile() =>
     throw UnsupportedError('The browser file picker exists only in a browser.');
 

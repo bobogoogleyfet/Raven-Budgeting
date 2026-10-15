@@ -1,12 +1,9 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
-import '../sync/lan_sync.dart';
 import '../sync/relay_sync.dart';
+import '../sync/relay_transport.dart' show relayAddress;
 import 'home_area_form.dart';
-import 'settings/browser_storage_note.dart';
-import 'settings/lan_sync_section.dart';
-import 'settings/relay_sync_section.dart';
 import 'settings/sync_section.dart';
 
 /// Settings: the handful of answers the app asked for once and then relied on.
@@ -16,7 +13,11 @@ import 'settings/sync_section.dart';
 /// no way to correct the rate every later expense was estimated with.
 ///
 /// Sync lives here too rather than on a destination of its own: it is a thing
-/// you set up once and touch when you move a file, not somewhere you work.
+/// you set up once, not somewhere you work. What only a developer or somebody
+/// running their own sync server needs — where the database is, which server
+/// to use — is folded away under *Advanced* at the bottom, so that the page
+/// reads as two plain sections.
+///
 /// The whole page scrolls as one — the form is embedded rather than scrolling
 /// inside a scroller, because a section you cannot reach is a section that
 /// does not exist.
@@ -24,10 +25,14 @@ class SettingsScreen extends StatelessWidget {
   const SettingsScreen({
     super.key,
     this.databasePath,
-    this.lan,
     this.relay,
     this.browser = kIsWeb,
+    this.homeArea,
   });
+
+  /// The home-area form, for a test with no core behind it to give one that
+  /// reads from fakes. Null for the real one.
+  final Widget? homeArea;
 
   final String? databasePath;
 
@@ -36,66 +41,163 @@ class SettingsScreen extends StatelessWidget {
   /// page as a browser shows it.
   final bool browser;
 
-  /// The running local-network service, when there is one. Null in a test that
-  /// is only interested in the rest of the page: the app itself always has one,
-  /// because the switch that turns it on has to have something to turn on.
-  final LanSync? lan;
-
-  /// The relay service, likewise. In a browser it is the only automatic sync.
+  /// The sync service. Null in a test that is only interested in the rest of
+  /// the page: the app itself always has one.
   final RelaySync? relay;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final advanced = <Widget>[
+      // A page may talk only to the server it was built with, so the address
+      // cannot be changed there.
+      if (relay != null && !browser) _ServerAddressTile(relay: relay!),
+      if (databasePath != null)
+        ListTile(
+          leading: const Icon(Icons.folder_outlined),
+          title: const Text('Where your data is kept'),
+          subtitle: SelectableText(databasePath!),
+        ),
+    ];
 
     return ListView(
       children: [
-        HomeAreaForm(
-          submitLabel: 'Save location',
-          onSaved: () {},
-          embedded: true,
-        ),
-        const Divider(height: 32),
-        if (browser)
-          const Padding(
-            padding: EdgeInsets.fromLTRB(16, 0, 16, 16),
-            child: BrowserStorageNote(),
-          ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-          child: SyncSection(
-            browser: browser,
-            onStandingChanged: lan?.recheckStanding,
-          ),
-        ),
-        if (relay != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-            child: RelaySyncSection(relay: relay!, browser: browser),
-          ),
-        if (lan != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-            child: LanSyncSection(lan: lan!),
-          ),
-        if (databasePath != null) ...[
-          const Divider(height: 32),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text('Database', style: theme.textTheme.labelMedium),
-                const SizedBox(height: 4),
-                SelectableText(
-                  databasePath!,
-                  style: theme.textTheme.bodySmall
-                      ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-                ),
+                homeArea ??
+                    HomeAreaForm(
+                      submitLabel: 'Save location',
+                      onSaved: () {},
+                      embedded: true,
+                    ),
+                if (relay != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                    child: SyncSection(relay: relay!, browser: browser),
+                  ),
+                if (advanced.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(4, 8, 4, 24),
+                    child: ExpansionTile(
+                      key: const Key('settings-advanced'),
+                      title: const Text('Advanced'),
+                      shape: const Border(),
+                      collapsedShape: const Border(),
+                      children: advanced,
+                    ),
+                  ),
               ],
             ),
           ),
-        ],
+        ),
+      ],
+    );
+  }
+}
+
+/// Which sync server to use, for somebody who runs their own. Empty means the
+/// one this app was built with.
+class _ServerAddressTile extends StatelessWidget {
+  const _ServerAddressTile({required this.relay});
+
+  final RelaySync relay;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<RelaySyncState>(
+      valueListenable: relay.state,
+      builder: (context, state, _) => ListTile(
+        key: const Key('settings-server-address'),
+        leading: const Icon(Icons.dns_outlined),
+        title: const Text('Sync server address'),
+        subtitle: Text(
+          state.addressIsCustom
+              ? state.address
+              : state.configured
+                  ? 'The one built into the app'
+                  : 'Not set',
+        ),
+        trailing: const Icon(Icons.edit_outlined),
+        onTap: () => _edit(context, state),
+      ),
+    );
+  }
+
+  Future<void> _edit(BuildContext context, RelaySyncState state) async {
+    final chosen = await showDialog<String>(
+      context: context,
+      builder: (context) =>
+          _AddressDialog(initial: state.addressIsCustom ? state.address : ''),
+    );
+    if (chosen == null) return;
+    try {
+      await relay.setAddress(chosen);
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(content: Text('That address couldn’t be saved.')),
+        );
+      }
+    }
+  }
+}
+
+class _AddressDialog extends StatefulWidget {
+  const _AddressDialog({required this.initial});
+
+  final String initial;
+
+  @override
+  State<_AddressDialog> createState() => _AddressDialogState();
+}
+
+class _AddressDialogState extends State<_AddressDialog> {
+  late final TextEditingController _text =
+      TextEditingController(text: widget.initial);
+  String? _error;
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final text = _text.text.trim();
+    if (text.isNotEmpty && relayAddress(text) == null) {
+      setState(() => _error = 'That doesn’t look right. It should start with '
+          'https://');
+      return;
+    }
+    Navigator.of(context).pop(text);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Sync server address'),
+      content: TextField(
+        key: const Key('settings-server-address-field'),
+        controller: _text,
+        autocorrect: false,
+        keyboardType: TextInputType.url,
+        onSubmitted: (_) => _save(),
+        decoration: InputDecoration(
+          hintText: 'https://sync.example.com',
+          helperText: 'Leave empty to use the one built into the app.',
+          helperMaxLines: 2,
+          errorText: _error,
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(onPressed: _save, child: const Text('Save')),
       ],
     );
   }

@@ -4,8 +4,8 @@ import '../api.dart' show Applied;
 
 /// What a sync service says about the last exchange that brought anything in.
 ///
-/// Both services publish one — over the Wi-Fi and through the relay — and a
-/// receipt that arrived either way is the same receipt on screen.
+/// The sync service publishes one. An interface rather than its state class,
+/// so that any other way of receiving changes can be counted the same way.
 abstract interface class SyncArrivals {
   /// What the last exchange applied.
   Applied? get lastApplied;
@@ -26,13 +26,13 @@ abstract interface class SyncArrivals {
 /// Counting rather than signalling, so the value can go straight into a
 /// widget key: a screen built under it is rebuilt exactly when this moves.
 ///
-/// One counter for every source, so a screen is rebuilt for an arrival
+/// One counter for every source, so a screen would be rebuilt for an arrival
 /// whichever way it came.
 ///
 /// # Why not simply rebuild whenever the sync state changes
 ///
-/// The local-network service publishes on every beacon, on every peer appearing and dropping
-/// out, and on every exchange that turned out to have nothing in it. Rebuilding
+/// The sync service publishes whenever its socket opens or drops, while a
+/// sync runs, and after every exchange that had nothing in it. Rebuilding
 /// five screens for those would throw away scroll position and any half-typed
 /// filter several times a minute, to show data that has not moved.
 class SyncRedraws extends ValueNotifier<int> {

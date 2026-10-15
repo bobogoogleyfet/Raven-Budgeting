@@ -4,7 +4,6 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:app/src/sync/redraw.dart';
-import 'package:app/src/sync/lan_sync.dart';
 import 'package:app/src/sync/relay_sync.dart';
 import 'package:app/src/sync/relay_transport.dart';
 import 'package:flutter/foundation.dart';
@@ -344,7 +343,6 @@ void main() {
     expect(bench.relay.claimKeySeen, 'sesame');
     expect(bench.key, 'sesame');
     expect(bench.enabled, isTrue);
-    expect(bench.phraseChanges, 1, reason: 'the Wi-Fi shares the phrase');
     await bench.sync.dispose();
   });
 
@@ -353,7 +351,6 @@ void main() {
     final bench = RelayBench(enabled: false);
     await bench.sync.load();
     expect(await bench.sync.start(), phrase);
-    expect(bench.phraseChanges, 0);
     await bench.sync.dispose();
   });
 
@@ -433,20 +430,65 @@ void main() {
     await bench.sync.dispose();
   });
 
-  test('arrivals through the relay redraw screens as Wi-Fi ones do', () {
-    final lan = ValueNotifier(const LanSyncState());
+  test('arrivals through the relay redraw screens, once each', () {
     final relay = ValueNotifier(const RelaySyncState());
-    final redraws = SyncRedraws([lan, relay]);
+    final redraws = SyncRedraws([relay]);
     addTearDown(() {
       redraws.dispose();
-      lan.dispose();
       relay.dispose();
     });
     final at = DateTime(2026, 10, 15, 9);
     relay.value = RelaySyncState(lastApplied: applied(taken: 2), lastAt: at);
     relay.value = relay.value.copyWith(connected: true);
-    lan.value = LanSyncState(lastApplied: applied(taken: 1), lastAt: at);
-    expect(redraws.value, 2, reason: 'one per source, republishing not counted');
+    relay.value = relay.value.copyWith(
+      lastApplied: applied(taken: 1),
+      lastAt: at.add(const Duration(minutes: 1)),
+    );
+    expect(redraws.value, 2, reason: 'one per exchange, republishing not counted');
+  });
+
+  test('trouble is classified by kind, so a screen need not parse sentences',
+      () async {
+    final bench = RelayBench(peers: ['phone-0001', 'phone-0002'])
+      ..changed = Uint8List.fromList([5]);
+    bench.relay.refuseFor['phone-0002'] = 429;
+    await bench.sync.load();
+    await settle();
+    var state = bench.sync.state.value;
+    expect(state.trouble, SyncTrouble.deviceFull);
+    expect(state.peerTroubles, {'phone-0002': SyncTrouble.deviceFull});
+
+    bench.relay.refuseFor.clear();
+    bench.relay.inboxStatus = 503;
+    await bench.sync.syncNow();
+    state = bench.sync.state.value;
+    expect(state.trouble, SyncTrouble.serverTrouble);
+    expect(state.peerTroubles, isEmpty);
+
+    bench.relay.inboxStatus = null;
+    await bench.sync.syncNow();
+    expect(bench.sync.state.value.trouble, isNull);
+    expect(bench.sync.state.value.problem, isNull);
+    expect(bench.sync.state.value.syncing, isFalse);
+    await bench.sync.dispose();
+
+    expect(troubleOf(const RelayException('x', status: 403)),
+        SyncTrouble.wrongPassword);
+    expect(troubleOf(const RelayException('x', status: 401)),
+        SyncTrouble.notAccepted);
+    expect(troubleOf(const RelayException('x', status: 507)),
+        SyncTrouble.serverFull);
+    expect(troubleOf(const RelayException('x', status: 404)),
+        SyncTrouble.wrongAddress);
+    expect(troubleOf(TimeoutException('slow')), SyncTrouble.offline);
+    expect(
+      troubleOf(const RelayJoinException(
+        RelayJoinProblem.failed,
+        'x',
+        cause: RelayException('x', status: 503),
+      )),
+      SyncTrouble.serverTrouble,
+    );
   });
 
   test('a relay address is https, or http to this machine only', () {

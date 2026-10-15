@@ -3,7 +3,6 @@ library;
 
 import 'dart:async';
 import 'dart:js_interop';
-import 'dart:typed_data' show Uint8List;
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show ExternalLibrary;
@@ -78,45 +77,6 @@ Future<void> askToKeepStorage() async {
 /// The browser has no directory to offer: the database lives in the origin's
 /// IndexedDB, which Rust opens by name.
 Future<String?> appDataDirectory() async => null;
-
-/// Only ever used to build a suggested path, which the page never shows.
-String get pathSeparator => '/';
-
-/// There is no documents directory a page may name. The sync screen offers a
-/// download instead of a path in a browser, so this is never asked.
-Future<String> documentsDirectory() async =>
-    throw UnsupportedError('A page has no documents directory.');
-
-/// Never reached in a browser, for the same reason as [documentsDirectory].
-Future<void> writeNewFile(String path, Uint8List bytes) async =>
-    throw UnsupportedError('A page cannot write to a path.');
-
-/// Never reached in a browser, for the same reason as [documentsDirectory].
-Future<Uint8List> readFileBytes(String path) async =>
-    throw UnsupportedError('A page cannot read from a path.');
-
-/// Hand [bytes] to the browser as a download called [name].
-///
-/// The ordinary anchor-with-`download` dance: the bytes never leave the page
-/// except into the browser's own download manager, and nothing is fetched —
-/// the object URL is local to this document. It is revoked a minute later
-/// rather than at once, because some browsers read it after the click returns
-/// and a revoked URL there is a download that silently fails.
-Future<void> downloadFile(String name, Uint8List bytes) async {
-  final blob = web.Blob(
-    <web.BlobPart>[bytes.toJS].toJS,
-    web.BlobPropertyBag(type: 'application/octet-stream'),
-  );
-  final url = web.URL.createObjectURL(blob);
-  final anchor = web.HTMLAnchorElement()
-    ..href = url
-    ..download = name;
-  anchor.style.display = 'none';
-  web.document.body!.append(anchor);
-  anchor.click();
-  anchor.remove();
-  Timer(const Duration(minutes: 1), () => web.URL.revokeObjectURL(url));
-}
 
 /// Ask the user for one file, through the browser's own picker. Null when
 /// they close it without choosing.
