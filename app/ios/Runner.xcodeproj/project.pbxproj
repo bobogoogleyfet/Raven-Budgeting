@@ -281,7 +281,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "/bin/sh \"$SRCROOT/../../scripts/demo_bundle.sh\"\n";
+			shellScript = "/bin/sh \"$SRCROOT/../../scripts/demo-bundle.sh\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
