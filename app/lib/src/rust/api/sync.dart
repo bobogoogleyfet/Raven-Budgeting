@@ -232,6 +232,34 @@ Future<void> setRelaySync({
   phrase: phrase,
 );
 
+/// The relay key this device opens new mailboxes with, if it has been given
+/// one.
+///
+/// Only the device that starts online sync needs it: the first invite into a
+/// mailbox claims it, and that request carries this as `X-Raven-Claim`
+/// (`docs/relay.md`, *Claiming a mailbox takes the relay key*). Nothing else
+/// sends it — not a push, a pull, a join or a watch socket.
+///
+/// A secret. The Dart side puts it in that one header and nowhere else: not a
+/// log line, not an error message, not a screen after it has been entered.
+Future<String?> relayClaimKey() =>
+    RustLib.instance.api.crateApiSyncRelayClaimKey();
+
+/// Remember the relay key, or forget it with `None`.
+///
+/// Checked before it is stored — trimmed, and refused if it cannot be a
+/// `CLAIM_KEY` — so a pasted key with a trailing newline works and a word
+/// typed by mistake is caught here rather than as a `403` later. The refusal
+/// never repeats the key.
+///
+/// Kept in `app_setting` under its own key, apart from the phrase: they are
+/// different secrets with different lives — every device in a group has the
+/// phrase, and only the one that starts it needs the key. It is stored for
+/// the reason [`set_lan_sync`] gives for storing a phrase at all, and like
+/// everything in `app_setting` it never syncs.
+Future<void> setRelayClaimKey({String? key}) =>
+    RustLib.instance.api.crateApiSyncSetRelayClaimKey(key: key);
+
 /// What importing a bundle did.
 ///
 /// The three counts are the headline; the two lists are the part that must not
@@ -323,7 +351,7 @@ class RelayCredentialsDto {
   final String mailbox;
 
   /// 64 lowercase hex characters: `Authorization: Bearer {token}`, and the
-  /// first message on a watch socket.
+  /// `bearer.{token}` subprotocol of a watch socket.
   final String token;
 
   const RelayCredentialsDto({required this.mailbox, required this.token});
