@@ -146,6 +146,14 @@ core's timed export (`export_file_if_changed`) writes them itself: the
 introduction to a peer never yet delivered to (see **Joining**), and an
 acknowledgement.
 
+A refusal that is about one peer — its inbox full (`429`), its bundle too
+large (`413`), the bundle refused (`400`), or the relay failing on it (`5xx`,
+a full mailbox among them) — leaves that bundle unmarked and moves on to the
+next peer, so a device that stopped syncing, whose inbox has filled, does not
+stop the others hearing anything. The app says which device it is and that it
+can be forgotten. Anything else — the relay unreachable, the token refused, a
+redirect — stops the push, since every peer would meet it.
+
 **Acknowledgement-only bundles.** Every bundle says what its sender has seen
 of the receiver, and that is how a lost bundle is noticed (see *Resending*).
 A device that never edits has nothing to send, so it would never say so. A
@@ -242,7 +250,11 @@ withdraws it and introduces itself. From then on both sync on their own, on
 the schedule under **When**, and the section only says how that is going:
 connected or not, when it last synced, and what is wrong if something is.
 *Show phrase* brings the phrase back behind a tap; *Turn off* stops syncing
-and keeps it.
+and keeps it. Under *Devices* the section lists the other devices by the first
+eight characters of their ids — and says which this one is — with when each
+was last heard from and last sent to; *Forget* stops syncing with one (see
+**Forgetting a device**), after a confirmation that says nothing on that device
+is deleted and that it can join again with the phrase, and then syncs.
 
 The relay's address is compiled in — `--dart-define=RAVEN_RELAY=https://…`,
 which `scripts/build-web.sh` passes from the environment — and can be changed

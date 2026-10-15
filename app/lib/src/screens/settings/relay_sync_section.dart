@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../api.dart' show PeerSummary;
 import '../../sync/relay_sync.dart';
 import 'import_outcome.dart';
 import 'phrase_field.dart';
@@ -400,7 +401,61 @@ class _RelaySyncSectionState extends State<RelaySyncSection> {
           ),
         ],
       ),
+      ..._devices(theme, quiet, state),
     ];
+  }
+
+  /// The other devices, when each was last heard from and sent to, and a way
+  /// to stop syncing with one that is gone.
+  List<Widget> _devices(ThemeData theme, TextStyle? quiet, RelaySyncState state) {
+    final me = state.thisDevice;
+    return [
+      const SizedBox(height: 16),
+      Text('Devices', style: theme.textTheme.titleSmall),
+      if (me != null) ...[
+        const SizedBox(height: 4),
+        Text(
+          'This device is ‘${shortDevice(me)}’.',
+          key: const Key('relay-this-device'),
+          style: quiet,
+        ),
+      ],
+      if (state.devices.isEmpty) ...[
+        const SizedBox(height: 4),
+        Text(
+          'No other devices yet. Invite another device to add one.',
+          key: const Key('relay-no-devices'),
+          style: quiet,
+        ),
+      ],
+      for (final device in state.devices)
+        ListTile(
+          key: Key('relay-device-${device.device}'),
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(
+            state.peerProblems.containsKey(device.device)
+                ? Icons.sync_problem
+                : Icons.devices_other,
+            color: state.peerProblems.containsKey(device.device)
+                ? theme.colorScheme.error
+                : theme.colorScheme.onSurfaceVariant,
+          ),
+          title: Text('Device ‘${shortDevice(device.device)}’'),
+          subtitle: Text(_heard(device)),
+          trailing: TextButton(
+            key: Key('relay-forget-${device.device}'),
+            onPressed: _busy ? null : () => _forget(context, device.device),
+            child: const Text('Forget'),
+          ),
+        ),
+    ];
+  }
+
+  static String _heard(PeerSummary device) {
+    final received = device.lastReceived;
+    final sent = device.lastSent;
+    return '${received == null ? 'Not heard from yet' : 'Last heard from ${_ago(received)}'}'
+        ' · ${sent == null ? 'nothing sent yet' : 'last sent to ${_ago(sent)}'}';
   }
 
   List<Widget> _phraseCard(ThemeData theme) {
@@ -562,6 +617,41 @@ class _RelaySyncSectionState extends State<RelaySyncSection> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  /// Asked first, saying what forgetting does and does not do: it is easy to
+  /// mistake for wiping the other device, or for locking it out.
+  Future<void> _forget(BuildContext context, String device) async {
+    final name = '‘${shortDevice(device)}’';
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Forget device $name?'),
+        content: Text(
+          'This device stops sending it changes and forgets what it had sent '
+          'it. For a device that was lost, sold or reset.\n\n'
+          'Nothing on that device is deleted, and what it already added here '
+          'stays. It is not locked out either: with the phrase it can join '
+          'again, and if it still syncs it simply comes back.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const Key('relay-forget-confirm'),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Forget'),
+          ),
+        ],
+      ),
+    );
+    if (sure != true) return;
+    await _run(() async {
+      await widget.relay.forgetDevice(device);
+      _say('Forgot the device $name.');
+    });
   }
 
   Future<void> _editAddress(BuildContext context, RelaySyncState state) async {

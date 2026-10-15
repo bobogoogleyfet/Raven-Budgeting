@@ -136,6 +136,82 @@ void main() {
     await finish(tester, bench);
   });
 
+  testWidgets('the devices are listed with when each was last heard from',
+      (tester) async {
+    const quiet = '3f2a7c1e-aaaa-4bbb-8ccc-000000000001';
+    final bench = RelayBench(peers: [quiet, 'phone-0001']);
+    bench.receivedAt['phone-0001'] =
+        DateTime.now().subtract(const Duration(minutes: 3));
+    bench.sentAt['phone-0001'] = DateTime.now().subtract(const Duration(hours: 2));
+    await show(tester, bench);
+
+    expect(find.text('This device is ‘laptop-0’.'), findsOneWidget);
+    expect(find.text('Device ‘3f2a7c1e’'), findsOneWidget);
+    expect(find.text('Not heard from yet · nothing sent yet'), findsOneWidget);
+    expect(find.text('Device ‘phone-00’'), findsOneWidget);
+    expect(
+      find.text('Last heard from 3 minutes ago · last sent to 2 hours ago'),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('relay-forget-$quiet')), findsOneWidget);
+    await finish(tester, bench);
+  });
+
+  testWidgets('a device whose inbox is full is named, and can be forgotten '
+      'after saying what that does', (tester) async {
+    const stale = '3f2a7c1e-aaaa-4bbb-8ccc-000000000001';
+    final bench = RelayBench(peers: [stale, 'phone-0001'])
+      ..changed = Uint8List.fromList([5]);
+    bench.relay.refuseFor[stale] = 429;
+    await show(tester, bench);
+    await tester.runAsync(() => bench.sync.syncNow());
+    await tester.pumpAndSettle();
+
+    final problem = tester.widget<Text>(find.byKey(const Key('relay-problem')));
+    expect(problem.data, contains('‘3f2a7c1e’ has as many bundles waiting'));
+    expect(problem.data, contains('forget it'));
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('relay-device-$stale')),
+        matching: find.byIcon(Icons.sync_problem),
+      ),
+      findsOneWidget,
+    );
+
+    // Cancelling forgets nothing.
+    await tester.tap(find.byKey(const Key('relay-forget-$stale')));
+    await tester.pumpAndSettle();
+    expect(find.text('Forget device ‘3f2a7c1e’?'), findsOneWidget);
+    expect(find.textContaining('Nothing on that device is deleted'), findsOneWidget);
+    expect(find.textContaining('with the phrase it can join again'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(bench.core, isNot(contains('forget $stale')));
+
+    await tester.tap(find.byKey(const Key('relay-forget-$stale')));
+    await tester.pumpAndSettle();
+    bench.relay.log.clear();
+    await tester.tap(find.byKey(const Key('relay-forget-confirm')));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+    await tester.pumpAndSettle();
+
+    expect(bench.core, contains('forget $stale'));
+    expect(find.byKey(const Key('relay-device-$stale')), findsNothing);
+    expect(find.byKey(const Key('relay-device-phone-0001')), findsOneWidget);
+    expect(find.byKey(const Key('relay-problem')), findsNothing);
+    expect(find.text('Forgot the device ‘3f2a7c1e’.'), findsOneWidget);
+    expect(bench.relay.log, contains('LIST laptop-0001'), reason: 'it synced');
+    await finish(tester, bench);
+  });
+
+  testWidgets('with no other device yet, the list says how to add one',
+      (tester) async {
+    final bench = RelayBench(peers: []);
+    await show(tester, bench);
+    expect(find.byKey(const Key('relay-no-devices')), findsOneWidget);
+    await finish(tester, bench);
+  });
+
   testWidgets('the phrase is shown again only behind a tap', (tester) async {
     final bench = RelayBench();
     await show(tester, bench);
