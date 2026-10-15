@@ -5,7 +5,7 @@
 // a page from anywhere still needs the token, which only the pairing phrase
 // yields.
 
-const ALLOW_HEADERS = "Authorization, Content-Type, X-Raven-From";
+const ALLOW_HEADERS = "Authorization, Content-Type, X-Raven-From, X-Raven-Claim";
 const ALLOW_METHODS = "GET, POST, PUT, DELETE, OPTIONS";
 
 /**

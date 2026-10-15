@@ -43,3 +43,7 @@
 /relay/.dev.vars
 /relay/.dev.vars.*
 /relay/.env*
+# Unanchored too, in case Wrangler is run from somewhere else, such as the
+# repository root: these hold secrets like the relay key wherever they are.
+.dev.vars*
+.env*
