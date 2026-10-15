@@ -8,7 +8,7 @@
 // row or alarm exists until a request carrying the relay key claims it.
 
 import { DurableObject } from "cloudflare:workers";
-import { DEVICE, TooLarge, empty, json, readBody, text } from "./http";
+import { DEVICE, TooLarge, empty, json, readBody, release, text } from "./http";
 
 const MIB = 1024 * 1024;
 const DAY = 24 * 60 * 60 * 1000;
@@ -116,6 +116,12 @@ export class Mailbox extends DurableObject<Env> {
   }
 
   async fetch(request: Request): Promise<Response> {
+    const response = await this.answer(request);
+    await release(request);
+    return response;
+  }
+
+  private async answer(request: Request): Promise<Response> {
     const url = new URL(request.url);
     // The front door has already checked /v1/{mailbox}/; only the rest matters.
     const [, , , ...rest] = url.pathname.split("/");

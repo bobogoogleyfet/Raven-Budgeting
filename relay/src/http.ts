@@ -53,3 +53,23 @@ export async function readBody(request: Request, limit: number): Promise<Uint8Ar
   }
   return body;
 }
+
+/**
+ * Let go of a body nobody read.
+ *
+ * An answer given before the body was read — a refused claim, a 413, a wrong
+ * method — leaves the upload still arriving. workerd then complains that it
+ * cannot read from a request stream after the response was sent, and the
+ * next request on the same connection fails with a 500: one refused upload
+ * would break somebody else's sync. Cancelling the stream ends the upload
+ * cleanly instead.
+ */
+export async function release(request: Request): Promise<void> {
+  if (request.body !== null && !request.bodyUsed) {
+    try {
+      await request.body.cancel();
+    } catch {
+      // Already closed or locked by a reader that gave up; nothing to release.
+    }
+  }
+}

@@ -37,6 +37,15 @@ describe("claiming", () => {
     expect((await keyed.list(device)).status).toBe(401);
   });
 
+  it("lets go of the body of an upload it refuses, so the next request is unharmed", async () => {
+    const device = newDevice();
+    const refused = client(newMailbox(), newToken(), "wrong");
+    expect((await refused.putInvite(device, bytes(2 * 1024 * 1024))).status).toBe(403);
+    const malformed = await relay(`/v1/not-a-mailbox/invite`, { method: "PUT", body: bytes(1024) });
+    expect(malformed.status).toBe(400);
+    expect((await client(newMailbox(), newToken(), claimKey()).list(device)).status).toBe(200);
+  });
+
   it("answers 401 to a token without the key on an unclaimed mailbox", async () => {
     const mailbox = newMailbox();
     expect((await client(mailbox, newToken()).list(newDevice())).status).toBe(401);

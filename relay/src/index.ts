@@ -8,7 +8,7 @@
 // and it answers an unclaimed address without storing anything.
 
 import { corsHeaders, preflight } from "./cors";
-import { text } from "./http";
+import { release, text } from "./http";
 
 export { Mailbox } from "./mailbox";
 
@@ -17,21 +17,34 @@ const MAILBOX = /^[0-9a-f]{32}$/;
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method === "OPTIONS") return preflight(request, env);
-    return withCors(await route(request, env), request, env);
+    const response = await route(request, env);
+    return withCors(response, request, env);
   },
 } satisfies ExportedHandler<Env>;
 
 async function route(request: Request, env: Env): Promise<Response> {
+  const { response, handedOn } = await answer(request, env);
+  // Turned away before the mailbox saw it, so nothing read the body. The
+  // mailbox releases what it is handed itself.
+  if (!handedOn) await release(request);
+  return response;
+}
+
+async function answer(
+  request: Request,
+  env: Env,
+): Promise<{ response: Response; handedOn: boolean }> {
+  const answeredHere = (response: Response) => ({ response, handedOn: false });
   const url = new URL(request.url);
   if (url.pathname === "/v1/health") {
-    return request.method === "GET" ? text(200, "ok") : text(405, "method not allowed");
+    return answeredHere(request.method === "GET" ? text(200, "ok") : text(405, "method not allowed"));
   }
 
   // /v1/{mailbox}/{rest...}
   const match = /^\/v1\/([^/]+)\/(.+)$/.exec(url.pathname);
-  if (!match) return text(404, "not found");
+  if (!match) return answeredHere(text(404, "not found"));
   const mailbox = match[1];
-  if (!MAILBOX.test(mailbox)) return text(400, "malformed mailbox");
+  if (!MAILBOX.test(mailbox)) return answeredHere(text(400, "malformed mailbox"));
 
   // Browsers do not apply CORS to WebSockets, so for a socket the origin list
   // is enforced here; otherwise ALLOWED_ORIGINS would stop a foreign page's
@@ -39,11 +52,11 @@ async function route(request: Request, env: Env): Promise<Response> {
   // all is not a browser page, and is not limited.
   if (request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
     const origin = request.headers.get("Origin");
-    if (origin && !corsHeaders(origin, env)) return text(403, "origin not allowed");
+    if (origin && !corsHeaders(origin, env)) return answeredHere(text(403, "origin not allowed"));
   }
 
   const stub = env.MAILBOX.get(env.MAILBOX.idFromName(mailbox));
-  return stub.fetch(request);
+  return { response: await stub.fetch(request), handedOn: true };
 }
 
 function withCors(response: Response, request: Request, env: Env): Response {
