@@ -391,30 +391,67 @@ fn sql_of(value: &serde_json::Value) -> Value {
     }
 }
 
-/// Every entity of one kind that this device has a change logged for, oldest
-/// first, restricted to what is newer than `since`.
-pub fn dirty_since(db: &Db, entity: &str, since: Option<&str>) -> Result<Vec<(String, String)>> {
+/// One entry of the change log, as an export reads it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Dirty {
+    pub uuid: String,
+    /// The timestamp of the version here, whoever wrote it.
+    pub hlc: String,
+    /// Whether this version was taken from the device being exported to and
+    /// has not been edited here since — which that device therefore has.
+    pub from_peer: bool,
+}
+
+/// Every entity of one kind written here after `since`, a reading of this
+/// device's own clock, oldest first.
+///
+/// "Written here" is the edit's own timestamp for an edit made here, and the
+/// moment it was applied for a version that arrived from another device
+/// (`sync_change.written`). The difference is the point: a version passed on
+/// from a third device keeps the timestamp its author gave it, which can be
+/// older than anything already sent to `peer`, and chosen by that it would
+/// never be passed on at all. See `merge`, *Passing changes on*.
+pub fn dirty_since(db: &Db, entity: &str, since: Option<&str>, peer: &str) -> Result<Vec<Dirty>> {
     let mut stmt = db.conn().prepare(
-        "SELECT entity_uuid, hlc FROM sync_change
-          WHERE entity = ?1 AND (?2 IS NULL OR hlc > ?2)
+        "SELECT entity_uuid, hlc, (via IS ?3 AND received IS hlc) FROM sync_change
+          WHERE entity = ?1
+            AND (?2 IS NULL OR MAX(hlc, COALESCE(written, '')) > ?2)
           ORDER BY hlc",
     )?;
     let rows = stmt
-        .query_map(rusqlite::params![entity, since], |r| {
-            Ok((r.get(0)?, r.get(1)?))
+        .query_map(rusqlite::params![entity, since, peer], |r| {
+            Ok(Dirty {
+                uuid: r.get(0)?,
+                hlc: r.get(1)?,
+                from_peer: r.get(2)?,
+            })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
 
-/// The timestamp this device last wrote for one entity, if it has.
-pub fn local_hlc(db: &Db, entity: &str, uuid: &str) -> Result<Option<String>> {
+/// What the change log holds for one entity.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Logged {
+    /// The timestamp of the version here, whoever wrote it.
+    pub hlc: String,
+    /// The newest version of it received from any device: `Some("")` for an
+    /// entity never received, `None` for one logged before that was recorded
+    /// (migration 011).
+    pub received: Option<String>,
+}
+
+/// The change log's entry for one entity, if it has one.
+pub fn logged(db: &Db, entity: &str, uuid: &str) -> Result<Option<Logged>> {
     let mut stmt = db
         .conn()
-        .prepare("SELECT hlc FROM sync_change WHERE entity = ?1 AND entity_uuid = ?2")?;
+        .prepare("SELECT hlc, received FROM sync_change WHERE entity = ?1 AND entity_uuid = ?2")?;
     let mut rows = stmt.query(rusqlite::params![entity, uuid])?;
     Ok(match rows.next()? {
-        Some(row) => Some(row.get(0)?),
+        Some(row) => Some(Logged {
+            hlc: row.get(0)?,
+            received: row.get(1)?,
+        }),
         None => None,
     })
 }

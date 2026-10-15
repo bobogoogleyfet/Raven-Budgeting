@@ -50,9 +50,10 @@
 //!
 //! The peer says so, without meaning to. Every bundle it writes carries what
 //! it has seen of us ([`Bundle::seen`]), and that is directly comparable with
-//! our `sent_through` for it: both are the highest timestamp among the changes
-//! in the bundles between us, whoever authored them. When the acknowledgement
-//! trails, something marked as sent has not arrived.
+//! our `sent_through` for it: both are the [`Bundle::at`] of the latest bundle
+//! between us that carried anything — a reading of *our* clock, which is the
+//! clock our changes are chosen by (see *Passing changes on*). When the
+//! acknowledgement trails, something marked as sent has not arrived.
 //!
 //! Usually it is only on its way: the peer wrote its bundle before it pulled
 //! ours. So a lag is remembered, not acted on — when it was first seen, and
@@ -76,16 +77,50 @@
 //!
 //! Resending is safe because import already ignores what it has: a change at
 //! a timestamp this device holds is not newer, and it is not a disagreement
-//! either, since it is the very version already here. The cost of a false
-//! alarm — a peer that pushed for a week without ever pulling — is one bundle
-//! of duplicates.
+//! either, since it is the very version already here. Nor is a version older
+//! than one this device has already received, from anybody
+//! (`sync_change.received`): whatever was done here since was done knowing a
+//! later one. The cost of a false alarm — a peer that pushed for a week
+//! without ever pulling — is one bundle of duplicates.
 //!
 //! Each peer is judged on its own row: one device losing a bundle moves
-//! nobody else's watermark. What a rewind cannot do is anything the watermark
-//! itself cannot. Changes are chosen by timestamp, and a change passed on from
-//! a third device keeps the timestamp its author gave it; if that was older
-//! than what had already been sent to a peer, a resend does not pick it up any
-//! more than an ordinary export does.
+//! nobody else's watermark.
+//!
+//! A device that never edits anything has nothing to send, so it would never
+//! acknowledge anything either, and a bundle lost on its way to it would never
+//! be noticed. So a device that has been sent changes owes the sender an
+//! acknowledgement: an empty bundle, at most once a day, when nothing else has
+//! gone back that day ([`export_if_due`]). An empty bundle moves no watermark
+//! on either side — otherwise two such devices would answer each other's
+//! answers forever — but it carries `seen`, which is all the sender needs.
+//!
+//! # Passing changes on
+//!
+//! Peers know only the devices that send to them, so in a household of three
+//! one device is often the hub between the other two, and everything between
+//! them goes through it. A change keeps the timestamp its author gave it, and
+//! that can be older than what the hub has already sent onward: the phone
+//! edits on a plane, the laptop meanwhile sends the tablet something newer,
+//! and when the phone lands its edit reaches the laptop already "behind" the
+//! tablet's watermark. Chosen by its timestamp it would never be passed on.
+//!
+//! So changes are not chosen by their timestamp but by when they were written
+//! *here*: an edit made here at its own timestamp, a version that arrived from
+//! another device at this device's clock as it was applied
+//! (`sync_change.written`). The watermarks are readings of that same clock —
+//! [`mark_sent`] records the bundle's [`Bundle::at`], which is later than
+//! everything written here before it was made — and the peer acknowledges
+//! exactly that value back. A change passed on is therefore sent onward once,
+//! in the next bundle, however old its author's timestamp; a bundle carrying
+//! it that is lost is resent like any other, because the rewind goes back to
+//! a reading of the clock it was chosen by; and something applied between
+//! building a bundle and marking it delivered is written after the bundle's
+//! `at`, so it is still waiting for the next one.
+//!
+//! What this costs a change passed on is nothing beyond the one bundle.
+//! What it does not do is send a device back what it has just sent: a version
+//! taken from a peer and not edited since is left out of bundles to that peer
+//! (`sync_change.via`).
 
 use crate::db::Db;
 use crate::error::{CoreError, Result};
@@ -158,20 +193,25 @@ pub fn export(db: &Db, peer: &str, now_millis: u64) -> Result<Bundle> {
 
     let mut changes = Vec::new();
     for spec in entity::ENTITIES {
-        for (uuid, hlc_text) in entity::dirty_since(db, spec.name, since.as_deref())? {
+        for dirty in entity::dirty_since(db, spec.name, since.as_deref(), peer)? {
+            // Never hand a device its own edit back, nor a version it has just
+            // sent us. Either would be ignored on arrival, but it would make
+            // every bundle carry the shared history back and forth, growing
+            // with each exchange rather than with each change.
+            if dirty.from_peer {
+                complete = false;
+                continue;
+            }
             // Absent means the row was hard-deleted, which nothing
             // user-facing does. Skipping is right either way: there is no body
             // to send.
-            let Some(body) = entity::read(db, spec, &uuid)? else {
+            let Some(body) = entity::read(db, spec, &dirty.uuid)? else {
                 continue;
             };
-            let Ok(hlc) = hlc_text.parse::<Hlc>() else {
+            let Ok(hlc) = dirty.hlc.parse::<Hlc>() else {
                 continue;
             };
-            // Never hand a device its own edit back. It would be ignored on
-            // arrival — their timestamp is not older than itself — but it
-            // would make every bundle carry the whole shared history forever,
-            // growing with each exchange rather than with each change.
+            let uuid = dirty.uuid;
             if hlc.device == peer {
                 complete = false;
                 continue;
@@ -232,6 +272,12 @@ fn seen_from_each(db: &Db) -> Result<std::collections::BTreeMap<DeviceId, Hlc>> 
 /// would never be sent again. The caller marks it once the file is somewhere
 /// the peer can actually read.
 ///
+/// What is recorded is the bundle's [`Bundle::at`]: everything written here
+/// before the bundle was made is in it or was in an earlier one, and anything
+/// written since — an edit, or a change applied from a third device while the
+/// bundle was on its way — is after it, and waits for the next. The peer
+/// acknowledges the same value back (see *Resending*).
+///
 /// A bundle with no changes in it moves nothing forward, with one exception:
 /// the first one a peer is ever sent. Its delivery is recorded as having sent
 /// everything through the moment it was written — true, since it was empty
@@ -240,26 +286,31 @@ fn seen_from_each(db: &Db) -> Result<std::collections::BTreeMap<DeviceId, Hlc>> 
 /// device that joined through a relay keeps re-sending its introduction until
 /// that is so (see [`peers_never_sent_to`]), and without this an introduction
 /// with nothing in it would be re-sent on every push until the joiner first
-/// changed something.
+/// changed something. The receiver acknowledges that one bundle's `at` in the
+/// same way.
+///
+/// Every bundle delivered, empty or not, settles any acknowledgement owed to
+/// the peer (see [`acknowledgement_due`]), since it carries what this device
+/// had seen of the peer when it was made.
 pub fn mark_sent(db: &Db, peer: &str, bundle: &Bundle) -> Result<()> {
-    let Some(high) = bundle.changes.iter().map(|c| c.hlc.to_string()).max() else {
-        db.conn().execute(
-            "INSERT INTO sync_peer (device, sent_through, synced_at)
-             VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-             ON CONFLICT (device) DO UPDATE
-                 SET sent_through = COALESCE(sent_through, excluded.sent_through),
-                     synced_at    = excluded.synced_at",
-            rusqlite::params![peer, bundle.at.to_string()],
-        )?;
-        return Ok(());
-    };
+    let carried = !bundle.changes.is_empty();
+    let sent_at = i64::try_from(bundle.at.millis).unwrap_or(i64::MAX);
+    let told = bundle.seen.get(peer).map(ToString::to_string);
     db.conn().execute(
-        "INSERT INTO sync_peer (device, sent_through, synced_at)
-         VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        "INSERT INTO sync_peer (device, sent_through, synced_at, sent_at)
+         VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?4)
          ON CONFLICT (device) DO UPDATE
-             SET sent_through = MAX(COALESCE(sent_through, ''), excluded.sent_through),
-                 synced_at    = excluded.synced_at",
-        rusqlite::params![peer, high],
+             SET sent_through = CASE
+                                    WHEN ?3 THEN MAX(COALESCE(sent_through, ''), excluded.sent_through)
+                                    ELSE COALESCE(sent_through, excluded.sent_through)
+                                END,
+                 synced_at    = excluded.synced_at,
+                 sent_at      = MAX(COALESCE(sent_at, 0), excluded.sent_at),
+                 owes_ack     = CASE
+                                    WHEN COALESCE(?5, '') >= COALESCE(seen_through, '') THEN 0
+                                    ELSE owes_ack
+                                END",
+        rusqlite::params![peer, bundle.at.to_string(), carried, sent_at, told],
     )?;
     Ok(())
 }
@@ -334,8 +385,11 @@ fn refuse_from_the_future(bundle: &Bundle, ours: &str, now_millis: u64) -> Resul
 /// The body of [`import`] and [`join`], inside the caller's transaction.
 fn apply(db: &Db, bundle: &Bundle, ours: &str, now_millis: u64) -> Result<Applied> {
     // Before anything is applied, so every edit this device makes afterwards
-    // sorts after everything in the bundle.
-    device::observe(db, &bundle.at, now_millis)?;
+    // sorts after everything in the bundle. The reading is also when what is
+    // applied counts as written here: later than every bundle this device has
+    // made so far, so each of its peers is sent it next (see *Passing changes
+    // on*).
+    let written = device::observe(db, &bundle.at, now_millis)?.to_string();
     // What the peer had already seen from us. Anything we changed after this
     // they had not seen when they wrote theirs, which is what makes two edits
     // concurrent rather than sequential.
@@ -351,10 +405,9 @@ fn apply(db: &Db, bundle: &Bundle, ours: &str, now_millis: u64) -> Result<Applie
         watermark(db, &bundle.from, "sent_through")?,
         acknowledged.clone(),
     );
-    // What we had already applied from them. A change at or below this is one
-    // we have been sent before — a file imported twice, or a peer re-sending
-    // what it never heard we had — so it is old news rather than a rival to
-    // whatever we have done since.
+    // How far we had got with them. Used to follow on from the last bundle
+    // (see `record_exchange`), and to judge an entity logged before this
+    // device recorded which versions of it it had received.
     let already_had = watermark(db, &bundle.from, "seen_through")?;
 
     let mut out = Applied::default();
@@ -370,7 +423,8 @@ fn apply(db: &Db, bundle: &Bundle, ours: &str, now_millis: u64) -> Result<Applie
 
         for change in mine {
             let incoming = change.hlc.to_string();
-            let local = entity::local_hlc(db, spec.name, &change.uuid)?;
+            let logged = entity::logged(db, spec.name, &change.uuid)?;
+            let local = logged.as_ref().map(|l| l.hlc.clone());
 
             let we_changed_it_since = local
                 .as_deref()
@@ -382,13 +436,26 @@ fn apply(db: &Db, bundle: &Bundle, ours: &str, now_millis: u64) -> Result<Applie
                 // being behind.
                 Some(existing) if existing >= incoming.as_str() => {
                     out.ignored += 1;
-                    let news = already_had
-                        .as_deref()
-                        .is_none_or(|had| incoming.as_str() > had);
-                    if we_changed_it_since && news {
+                    // Whether this device has had this version, or a later
+                    // one, from anybody before: a file imported twice, a peer
+                    // re-sending what it never heard we had, or a version a
+                    // third device passed on after we had it directly. Then
+                    // whatever was done here since was done knowing it, and it
+                    // is old news rather than a rival. An entity logged before
+                    // that was recorded falls back on how far we had got with
+                    // this sender.
+                    let had_it = existing == incoming
+                        || match logged.as_ref().and_then(|l| l.received.as_deref()) {
+                            Some(received) => received >= incoming.as_str(),
+                            None => already_had
+                                .as_deref()
+                                .is_some_and(|had| incoming.as_str() <= had),
+                        };
+                    if we_changed_it_since && !had_it {
                         record_conflict(db, spec.name, &change.uuid, &change.hlc, &change.body)?;
                         out.conflicts += 1;
                     }
+                    note_received(db, spec.name, &change.uuid, &incoming)?;
                 }
                 _ => {
                     // Theirs wins. Keep ours first if we would otherwise lose
@@ -402,7 +469,14 @@ fn apply(db: &Db, bundle: &Bundle, ours: &str, now_millis: u64) -> Result<Applie
                     }
                     match entity::write(db, spec, &change.uuid, &change.body)? {
                         Ok(()) => {
-                            stamp(db, spec.name, &change.uuid, &incoming)?;
+                            stamp(
+                                db,
+                                spec.name,
+                                &change.uuid,
+                                &incoming,
+                                &written,
+                                &bundle.from,
+                            )?;
                             out.applied += 1;
                         }
                         Err(missing) => out.deferred.push(missing),
@@ -448,20 +522,40 @@ fn record_exchange(
         None => true,
         Some(since) => already_had.is_some_and(|had| since.to_string().as_str() <= had),
     };
-    let high = if follows_on {
-        bundle.changes.iter().map(|c| c.hlc.to_string()).max()
+    // What we acknowledge is the bundle's `at`, the value its sender marked it
+    // delivered with (see `mark_sent`) — never below the changes it carried,
+    // which an older release marks with instead. An empty bundle moves it only
+    // when it is the first the sender ever sent us, which is how its sender
+    // marks it too; otherwise two devices exchanging acknowledgements would
+    // each owe the other one more, forever.
+    let high = if !follows_on {
+        None
+    } else if !bundle.changes.is_empty() {
+        bundle
+            .changes
+            .iter()
+            .map(|c| &c.hlc)
+            .chain(std::iter::once(&bundle.at))
+            .max()
+            .map(ToString::to_string)
+    } else if bundle.since.is_none() {
+        Some(bundle.at.to_string())
     } else {
         None
     };
+    let now = i64::try_from(now_millis).unwrap_or(i64::MAX);
 
     // Their acknowledgement also advances what we have sent them, so the
     // next bundle does not hand a joiner its whole starting copy a second
     // time. Here only ever forward: an acknowledgement that trails is either a
     // bundle still in flight or one that was lost, and which of the two is
     // decided below, over days, not on the strength of one bundle.
+    //
+    // Changes owe them an acknowledgement, which the next bundle back pays
+    // (see `acknowledgement_due`); an empty bundle owes nothing.
     db.conn().execute(
-        "INSERT INTO sync_peer (device, seen_through, sent_through, synced_at)
-         VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        "INSERT INTO sync_peer (device, seen_through, sent_through, synced_at, received_at, owes_ack)
+         VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?4, ?5)
          ON CONFLICT (device) DO UPDATE
              SET seen_through = MAX(COALESCE(seen_through, ''), COALESCE(excluded.seen_through, '')),
                  sent_through = CASE
@@ -471,8 +565,16 @@ fn record_exchange(
                                     THEN excluded.sent_through
                                     ELSE sent_through
                                 END,
-                 synced_at    = excluded.synced_at",
-        rusqlite::params![bundle.from, high, acknowledged],
+                 synced_at    = excluded.synced_at,
+                 received_at  = excluded.received_at,
+                 owes_ack     = MAX(owes_ack, excluded.owes_ack)",
+        rusqlite::params![
+            bundle.from,
+            high,
+            acknowledged,
+            now,
+            !bundle.changes.is_empty()
+        ],
     )?;
 
     // A release from before acknowledgements says nothing about what it has
@@ -490,7 +592,6 @@ fn record_exchange(
         (Some(_), None) => true,
         (Some(sent), Some(ack)) => ack < sent,
     };
-    let now = i64::try_from(now_millis).unwrap_or(i64::MAX);
 
     if !trailing {
         db.conn().execute(
@@ -547,10 +648,34 @@ fn start_lag(db: &Db, peer: &str, now: i64, through: Option<&str>) -> Result<()>
 ///
 /// Without this an applied change looks like a local edit: it would be sent
 /// straight back, and it would outrank the original it came from.
-fn stamp(db: &Db, entity: &str, uuid: &str, hlc: &str) -> Result<()> {
+///
+/// Also recorded: `written`, this device's clock as the change was applied,
+/// by which it is chosen for the bundles to other peers; `via`, the peer it
+/// came from, which is not sent it back; and `received`, that this device has
+/// now had this version.
+fn stamp(db: &Db, entity: &str, uuid: &str, hlc: &str, written: &str, via: &str) -> Result<()> {
     db.conn().execute(
-        "INSERT INTO sync_change (entity, entity_uuid, hlc) VALUES (?1, ?2, ?3)
-         ON CONFLICT (entity, entity_uuid) DO UPDATE SET hlc = excluded.hlc",
+        "INSERT INTO sync_change (entity, entity_uuid, hlc, written, via, received)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?3)
+         ON CONFLICT (entity, entity_uuid) DO UPDATE
+             SET hlc      = excluded.hlc,
+                 written  = excluded.written,
+                 via      = excluded.via,
+                 received = excluded.received",
+        rusqlite::params![entity, uuid, hlc, written, via],
+    )?;
+    Ok(())
+}
+
+/// Record that this device has had a version of an entity it did not take,
+/// because what it holds is newer.
+///
+/// So that the same version arriving again — resent, or passed on by another
+/// device — is known for what it is, and a disagreement is recorded once.
+fn note_received(db: &Db, entity: &str, uuid: &str, hlc: &str) -> Result<()> {
+    db.conn().execute(
+        "UPDATE sync_change SET received = MAX(COALESCE(received, ''), ?3)
+          WHERE entity = ?1 AND entity_uuid = ?2",
         rusqlite::params![entity, uuid, hlc],
     )?;
     Ok(())
@@ -613,6 +738,116 @@ pub fn peers_never_sent_to(db: &Db) -> Result<Vec<DeviceId>> {
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+/// How often a device that has nothing else to send acknowledges what it has
+/// been sent: a day.
+///
+/// The sender only acts on an acknowledgement that has trailed for
+/// [`RESEND_AFTER_MILLIS`], so one a day is plenty, and it costs the sender
+/// one small envelope a day at most — and only on days it sent something.
+pub const ACK_EVERY_MILLIS: u64 = 24 * 60 * 60 * 1000;
+
+/// Whether `peer` is owed an acknowledgement: it has sent this device changes
+/// since the last bundle this device handed it, and that bundle was handed
+/// over at least [`ACK_EVERY_MILLIS`] ago (or never).
+///
+/// For a device that never edits anything. It has nothing else to send, so
+/// without this it would never say what it has received, and a bundle lost
+/// on its way to it would never be noticed or sent again (see *Resending*).
+/// A device that does edit pays the debt with its next ordinary bundle, which
+/// carries the same acknowledgement.
+pub fn acknowledgement_due(db: &Db, peer: &str, now_millis: u64) -> Result<bool> {
+    let row: Option<(bool, Option<i64>)> = db
+        .conn()
+        .query_row(
+            "SELECT owes_ack, sent_at FROM sync_peer WHERE device = ?1",
+            [peer],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map(Some)
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            other => Err(other),
+        })?;
+    let Some((owed, sent_at)) = row else {
+        return Ok(false);
+    };
+    let since_sent = sent_at
+        .and_then(|at| u64::try_from(at).ok())
+        .map(|at| now_millis.saturating_sub(at));
+    Ok(owed && since_sent.is_none_or(|waited| waited >= ACK_EVERY_MILLIS))
+}
+
+/// [`export`], or `None` when the bundle is not worth sending.
+///
+/// For a transport that runs on a timer, where an empty envelope every few
+/// minutes would fill the peer's inbox with nothing. A bundle is worth
+/// sending when it carries changes; when `peer` has never been sent anything,
+/// because the first bundle is what introduces this device (see
+/// [`peers_never_sent_to`]); and when an acknowledgement is owed (see
+/// [`acknowledgement_due`]). The last two are usually empty, and go anyway.
+pub fn export_if_due(db: &Db, peer: &str, now_millis: u64) -> Result<Option<Bundle>> {
+    let bundle = export(db, peer, now_millis)?;
+    let worth_it = !bundle.is_empty()
+        || watermark(db, peer, "sent_through")?.is_none()
+        || acknowledgement_due(db, peer, now_millis)?;
+    Ok(worth_it.then_some(bundle))
+}
+
+/// What a list of the devices this one syncs with can say about each.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PeerSummary {
+    /// Its name, the uuid [`device::id`] minted on it.
+    pub device: DeviceId,
+    /// When a bundle from it was last applied here, in milliseconds since the
+    /// epoch on this device's clock. `None` if never, or not since this was
+    /// first recorded.
+    pub last_received_millis: Option<u64>,
+    /// When this device last handed it a bundle, in milliseconds since the
+    /// epoch on the clock that bundle was stamped with. `None` likewise.
+    pub last_sent_millis: Option<u64>,
+}
+
+/// Every device this one syncs with, and when it last heard from and wrote to
+/// each.
+pub fn peer_summaries(db: &Db) -> Result<Vec<PeerSummary>> {
+    let mut stmt = db
+        .conn()
+        .prepare("SELECT device, received_at, sent_at FROM sync_peer ORDER BY device")?;
+    let rows = stmt
+        .query_map([], |r| {
+            let millis = |v: Option<i64>| v.and_then(|m| u64::try_from(m).ok());
+            Ok(PeerSummary {
+                device: r.get(0)?,
+                last_received_millis: millis(r.get(1)?),
+                last_sent_millis: millis(r.get(2)?),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Stop syncing with a device: a phone that was lost, sold or reset.
+///
+/// Its row goes, and with it everything this device kept about the exchange —
+/// the watermarks both ways and any resend it was waiting on — so nothing is
+/// sent to it again, and [`peers`] no longer names it. Versions taken from it
+/// stay, and are no longer held back from it (`sync_change.via`), since they
+/// are this device's to pass on now. Its changes already applied here stay
+/// too: forgetting a device is not undoing what it did.
+///
+/// Not a ban. A device that still has the phrase and sends a bundle is
+/// recorded afresh, as any peer is on first contact, and is sent everything
+/// it has not acknowledged; joining again by phrase is the ordinary join.
+///
+/// Returns whether there was such a peer.
+pub fn forget(db: &Db, peer: &str) -> Result<bool> {
+    db.with_tx(|tx| {
+        let removed = tx.execute("DELETE FROM sync_peer WHERE device = ?1", [peer])?;
+        tx.execute("UPDATE sync_change SET via = NULL WHERE via = ?1", [peer])?;
+        Ok(removed > 0)
+    })
 }
 
 /// Why a device cannot join a sync group.

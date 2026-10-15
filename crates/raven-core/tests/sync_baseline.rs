@@ -109,6 +109,12 @@ fn rewind_to_008(db: &Db, first: &str) {
             "{first}
              ALTER TABLE sync_peer DROP COLUMN lagging_since;
              ALTER TABLE sync_peer DROP COLUMN lagging_through;
+             ALTER TABLE sync_peer DROP COLUMN sent_at;
+             ALTER TABLE sync_peer DROP COLUMN received_at;
+             ALTER TABLE sync_peer DROP COLUMN owes_ack;
+             ALTER TABLE sync_change DROP COLUMN written;
+             ALTER TABLE sync_change DROP COLUMN via;
+             ALTER TABLE sync_change DROP COLUMN received;
              PRAGMA user_version = 8;"
         ))
         .expect("rewind to 008");
@@ -537,4 +543,55 @@ fn a_change_sent_again_is_not_a_disagreement_with_what_was_done_after_it() {
             .expect("find")
             .is_some()
     );
+}
+
+#[test]
+fn upgrading_records_which_versions_were_received_without_guessing_at_the_rest() {
+    // 011 records which version of each row was received. A version another
+    // device wrote plainly was; one this device wrote may or may not have
+    // been received first, so it is left unknown and judged as before.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("old.db");
+    let theirs = {
+        let laptop = seeded_db();
+        let db = Db::open(&path).expect("open");
+        raven_core::db::seed_defaults(&db).expect("seed");
+        let invite = over_the_wire(&merge::export_everything(&laptop, at(0)).expect("invite"));
+        merge::join(&db, &invite, at(1)).expect("join");
+        location(&db, "Mine", 1);
+        raw(&db)
+            .execute_batch(
+                "ALTER TABLE sync_peer DROP COLUMN sent_at;
+                 ALTER TABLE sync_peer DROP COLUMN received_at;
+                 ALTER TABLE sync_peer DROP COLUMN owes_ack;
+                 ALTER TABLE sync_change DROP COLUMN written;
+                 ALTER TABLE sync_change DROP COLUMN via;
+                 ALTER TABLE sync_change DROP COLUMN received;
+                 PRAGMA user_version = 10;",
+            )
+            .expect("rewind to 010");
+        invite.changes[0].uuid.clone()
+    };
+    let db = Db::open(&path).expect("reopen, migrating");
+    let logged = |uuid: &str| {
+        raw(&db)
+            .query_row(
+                "SELECT hlc, received FROM sync_change WHERE entity_uuid = ?1",
+                [uuid],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+            )
+            .expect("logged")
+    };
+    let uuid_of = |name: &str| {
+        locations::find_by_name(&db, name)
+            .expect("find")
+            .expect("there")
+            .uuid
+    };
+    let (hlc, received) = logged(&theirs);
+    assert_eq!(received, Some(hlc));
+    assert_eq!(logged(&uuid_of("Mine")).1, None);
+    // A row first written after the upgrade has never been received.
+    location(&db, "Fresh", 1);
+    assert_eq!(logged(&uuid_of("Fresh")).1.as_deref(), Some(""));
 }

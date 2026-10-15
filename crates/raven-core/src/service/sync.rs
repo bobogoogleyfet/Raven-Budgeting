@@ -14,7 +14,7 @@ use crate::db::Db;
 use crate::error::{CoreError, Result};
 use crate::sync::{bundle, crypto, device, merge};
 
-pub use crate::sync::merge::Applied;
+pub use crate::sync::merge::{Applied, PeerSummary};
 
 /// Write everything `peer` has not been sent, sealed with `phrase`.
 ///
@@ -28,7 +28,7 @@ pub fn export_file(db: &Db, peer: &str, phrase: &str, now_millis: u64) -> Result
     crypto::seal(&plain, phrase)
 }
 
-/// [`export_file`], or `None` when the bundle would carry no changes.
+/// [`export_file`], or `None` when the bundle is not worth sending.
 ///
 /// For a transport that runs on a timer. A file is written because somebody
 /// asked for one, and "I have nothing new" is a fine answer to hand over; a
@@ -36,24 +36,30 @@ pub fn export_file(db: &Db, peer: &str, phrase: &str, now_millis: u64) -> Result
 /// and posting an empty bundle each time would fill the peer's inbox with
 /// envelopes it has to fetch, decrypt and delete to learn nothing.
 ///
-/// What an empty bundle would have carried is not lost by skipping it. Its
-/// clock reading and acknowledgements ride along on the next bundle that has
-/// something in it, and nothing is marked as sent, so nothing is skipped.
+/// So this writes a bundle when it carries changes, and otherwise only in the
+/// two cases where an empty one is the point:
 ///
-/// One exchange must not go through here: the first one back from a device
-/// that has just joined. It is usually empty — the joiner holds nothing the
-/// other side did not give it — and it is still the only way the inviting
-/// device learns the joiner exists. Use [`export_file`] for that.
+/// * the peer has never been sent anything (see [`peers_never_sent_to`]): the
+///   first bundle back from a device that has just joined is usually empty,
+///   and it is still the only way the inviting device learns it exists;
+/// * an acknowledgement is owed: the peer has sent changes since this device
+///   last sent it anything, a day or more ago. A device that never edits
+///   anything says what it has received this way, at most once a day, and
+///   that is what lets the sender notice a bundle that never arrived (see
+///   [`merge::acknowledgement_due`]).
+///
+/// Whatever is written is marked with [`mark_delivered`] once it has been
+/// handed over, like any other. When this returns `None` nothing is marked,
+/// so nothing is skipped.
 pub fn export_file_if_changed(
     db: &Db,
     peer: &str,
     phrase: &str,
     now_millis: u64,
 ) -> Result<Option<Vec<u8>>> {
-    let bundle = merge::export(db, peer, now_millis)?;
-    if bundle.is_empty() {
+    let Some(bundle) = merge::export_if_due(db, peer, now_millis)? else {
         return Ok(None);
-    }
+    };
     let plain = bundle::render(&bundle).map_err(|e| CoreError::Invalid(e.to_string()))?;
     crypto::seal(&plain, phrase).map(Some)
 }
@@ -119,8 +125,26 @@ pub fn known_peers(db: &Db) -> Result<Vec<String>> {
 ///
 /// For a transport that skips empty bundles: a peer listed here gets one
 /// anyway, because the first bundle a device sends is what introduces it.
+/// [`export_file_if_changed`] already writes one for these.
 pub fn peers_never_sent_to(db: &Db) -> Result<Vec<String>> {
     merge::peers_never_sent_to(db)
+}
+
+/// Every device this one syncs with, with when it last heard from each and
+/// last sent to each: what a list of devices shows.
+pub fn peer_summaries(db: &Db) -> Result<Vec<PeerSummary>> {
+    merge::peer_summaries(db)
+}
+
+/// Stop syncing with a device, and forget what was recorded about it.
+///
+/// For a phone that was lost, sold or reset: nothing more is sent to it, and
+/// it leaves [`known_peers`]. What it already contributed stays. A device that
+/// still holds the phrase can come back — by joining again, or simply by
+/// sending, which records it afresh. Returns whether it was known. See
+/// [`merge::forget`].
+pub fn forget_peer(db: &Db, device: &str) -> Result<bool> {
+    merge::forget(db, device)
 }
 
 /// The peer to use when the caller did not name one.

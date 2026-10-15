@@ -69,7 +69,11 @@ pub struct Bundle {
     /// them on to a tablet, and say truthfully how far along it is.
     pub covers: BTreeMap<DeviceId, Hlc>,
     /// How far the sender has got with each device it has heard from: the
-    /// latest timestamp it has applied from each.
+    /// [`Bundle::at`] of the latest bundle from each that it has applied with
+    /// nothing missing before it — the same value that device recorded when
+    /// it marked that bundle delivered. (An older release records the latest
+    /// change's timestamp instead, which is never later, so it reads only as
+    /// "not quite caught up".)
     ///
     /// The receiver reads its own entry as an acknowledgement. Deciding
     /// whether two edits disagree needs "had they seen my version when they
