@@ -37,9 +37,30 @@ strong enough that guessing is not a plan — never one somebody typed in. File
 and Wi-Fi sync keep accepting a typed phrase, because they keep needing the
 file or the room as well.
 
-The relay stores `sha256(token)` the first time a mailbox is used and requires
-the token on every request after. Knowing the mailbox address without the
-token gets nothing.
+The relay stores `sha256(token)` when a mailbox is claimed and requires the
+token on every request after. Knowing the mailbox address without the token
+gets nothing.
+
+### Claiming a mailbox takes the relay key
+
+The relay's address is public — it is compiled into the web app — so if any
+token could claim any unused address, anybody could invent mailboxes and fill
+the owner's free storage until the household's own sync stopped. So opening a
+new mailbox takes a second secret, the **relay key**: random bytes the owner
+sets once on Cloudflare (`npx wrangler secret put CLAIM_KEY`) and types once
+into the device that starts online sync. A request that would claim a mailbox
+carries `X-Raven-Claim: {key}`; the relay compares hashes in constant time and
+refuses the claim with `403` otherwise. A relay with no `CLAIM_KEY` set refuses
+every claim — it fails closed rather than open.
+
+Only the device that starts sync needs the key. A device joining by phrase
+finds the mailbox already claimed and never sends one. The key lives in
+Cloudflare and on that one device; it is never in this repository or in a
+build.
+
+A request to an unclaimed mailbox that is not a valid claim is answered `401`
+and leaves nothing stored: the relay writes no table, no row and no alarm for
+a mailbox until it is claimed.
 
 ## HTTP
 
@@ -61,9 +82,11 @@ Every path is under `/v1/{mailbox}/`, and every request carries
 
 `GET /v1/health` answers `200 ok` without a token.
 
-Errors: `400` malformed input, `401` missing or wrong token, `404` unknown
-bundle, `413` a body over 16 MiB, `429` more than 500 bundles waiting for one
-device.
+Errors: `400` malformed input, `401` missing or wrong token or an unclaimed
+mailbox, `403` a claim without the right relay key, `404` unknown bundle,
+`413` a body over 16 MiB, `429` more than 500 bundles waiting for one device,
+`507` a mailbox holding more than 256 MiB in all, or bundles for more than 16
+devices.
 
 `at` is milliseconds since the epoch, the relay's clock. `id`s sort in the
 order bundles arrived.
@@ -74,24 +97,33 @@ nothing the token does not already guard.
 
 ### Watching
 
-A browser cannot put a header on a WebSocket, so the token is the first
-message instead: the client sends `{"token": "…"}`, and the relay closes the
-socket with code `4401` if it is wrong. After that the relay sends
-`{"type": "inbox"}` whenever a bundle is posted for that device, and the client
-pulls. A socket that drops is reopened with backoff; nothing is lost while it
-is down, because the inbox is the record and the socket is only a doorbell.
+A browser cannot put an `Authorization` header on a WebSocket, but it can name
+subprotocols, so the token travels there: the client opens the socket with the
+subprotocols `raven.v1` and `bearer.{token}`. The relay checks the token
+*before* accepting the upgrade, answers `401` without a socket if it is wrong
+or the mailbox is unclaimed, and echoes back only `raven.v1`. An unauthenticated
+socket is never held open, and a socket never claims a mailbox.
 
-There is no reply to a correct token, so a client cannot tell the moment the
-doorbell starts working. It pulls once straight after sending the token, which
-covers anything posted in between.
+A mailbox keeps at most 4 sockets per device and 32 in all; past that the
+oldest is closed. After the upgrade the relay sends `{"type": "inbox"}`
+whenever a bundle is posted for that device, and the client pulls. A socket
+that drops is reopened with backoff; nothing is lost while it is down, because
+the inbox is the record and the socket is only a doorbell.
+
+The client pulls once as soon as the socket opens, which covers anything
+posted while it was down.
 
 ### Keeping
 
-A bundle nobody has fetched in 30 days is deleted, as is an invite after 7, and
-a mailbox untouched for 180 days entirely — its token hash with it, so the next
-device to use that address claims it afresh. A fetch restarts a bundle's 30
-days, so one that fails to open, which devices leave in place, stays while they
-keep trying. The relay is not a backup.
+A bundle stays until the device it is for deletes it, however long that
+takes: a phone left in a drawer for two months must still find what was sent
+while it was there, because each change is sent once. The mailbox's caps, not
+an expiry, are what bound the storage. An invite is deleted after 7 days, and
+a mailbox untouched for 180 days entirely — its token hash with it, so the
+next device to use that address must claim it afresh, with the relay key.
+
+The relay is not a backup, and devices do not trust it to be reliable either:
+see *Resending* below.
 
 ## What a device does
 
@@ -108,6 +140,23 @@ once.
 **When**: on opening, on coming back to the foreground, whenever the watch
 socket rings, a couple of seconds after a local change, and every five
 minutes while open as a backstop.
+
+**Resending.** "Delivered" means the relay accepted it, and a relay can still
+lose it — a bug, an outage, a mailbox expired, a `DELETE` by anyone holding
+the token. Every bundle a peer sends back carries what it has seen of this
+device, so the sender can tell: when a peer's acknowledgement still trails
+what was marked delivered to it, and has trailed for 7 days while that peer has
+gone on sending, the sender rewinds its watermark for that peer to the
+acknowledgement and sends the gap again. Resending is safe because import
+ignores what it already has.
+
+**What an import refuses.** A bundle is applied in one transaction or not at
+all. A bundle, or a change in it, timestamped more than 24 hours ahead of this
+device's clock is refused whole: accepting it would drag this device's clock
+forward with it, and every device it syncs with after that.
+
+**Transport.** `https://` and `wss://` only, except to `localhost`,
+`127.0.0.0/8` or `::1`. Redirects are not followed.
 
 **Joining**: the device with the books `PUT`s an invite. The new device,
 given only the phrase, `GET`s it, joins from it, `DELETE`s it, and pushes —
