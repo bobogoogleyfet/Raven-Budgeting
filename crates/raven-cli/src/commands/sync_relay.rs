@@ -26,7 +26,14 @@ use super::sync::{InviteArgs, RelayArgs, explain_import, format_bytes, report_ap
 ///
 /// A peer with nothing new is skipped rather than sent an empty bundle — this
 /// runs on a timer in the app, and an empty envelope every five minutes is
-/// an inbox full of nothing for the peer to fetch, decrypt and delete.
+/// an inbox full of nothing for the peer to fetch, decrypt and delete. Two
+/// empty bundles do go, exactly as from the app, because the core says they
+/// are owed (`export_file_if_changed`): the introduction to a peer this device
+/// has never delivered anything to — so a join whose introduction failed is
+/// finished by the next push — and, at most once a day, an acknowledgement to
+/// a peer that has sent changes since, so that a device which never edits
+/// still says what it has received and a bundle lost on the way to it is
+/// sent again.
 pub(super) fn run_push(path: &Path, args: &RelayArgs) -> anyhow::Result<()> {
     let db = open_existing(path)?;
     let phrase = args.phrase()?;
@@ -41,6 +48,7 @@ pub(super) fn run_push(path: &Path, args: &RelayArgs) -> anyhow::Result<()> {
         return Ok(());
     }
 
+    let introductions = sync_service::peers_never_sent_to(&db)?;
     let mut sent = 0;
     for peer in &peers {
         let Some(bytes) = sync_service::export_file_if_changed(&db, peer, &phrase, now_millis())
@@ -49,6 +57,9 @@ pub(super) fn run_push(path: &Path, args: &RelayArgs) -> anyhow::Result<()> {
             outln!("  {peer}  nothing new");
             continue;
         };
+        if introductions.contains(peer) {
+            outln!("  {peer}  introducing this device");
+        }
         relay.post_bundle(peer, &me, &bytes)?;
         // Only now: a bundle the relay has accepted is somewhere the peer can
         // read it, which is exactly what delivered means. Marked before the
@@ -219,13 +230,12 @@ pub(super) fn run_join(path: &Path, args: &RelayArgs) -> anyhow::Result<()> {
 
     // Sent whether or not it carries anything — it usually carries nothing,
     // since everything here came from there. It is still the only way the
-    // inviting device learns this one exists, and an `if changed` export
-    // would skip it.
+    // inviting device learns this one exists.
     let hello = sync_service::export_file(&db, &peer, &phrase, now_millis())
         .context("joined, but could not build this device's first bundle")?;
     relay.post_bundle(&peer, &me, &hello).context(
-        "joined, but could not introduce this device to the one that invited it. It will \
-         learn of this device from the first push that carries a change made here",
+        "joined, but could not introduce this device to the one that invited it. \
+         `raven sync push` sends the introduction again until one gets there",
     )?;
     sync_service::mark_delivered(&db, &peer, &phrase, &hello)
         .context("the relay has the bundle, but it could not be recorded as sent")?;
