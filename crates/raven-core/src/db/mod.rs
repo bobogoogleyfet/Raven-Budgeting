@@ -43,6 +43,7 @@
 
 pub mod integrity;
 pub mod migrations;
+pub mod relocate;
 pub mod seed;
 mod types;
 
@@ -56,11 +57,12 @@ use crate::error::{CoreError, Result};
 
 pub use integrity::{InvariantViolation, Severity, check_all};
 pub use migrations::{MIGRATION_SOURCES, MIGRATIONS, SCHEMA_VERSION};
+pub use relocate::move_legacy_database;
 pub use seed::seed_defaults;
 
 /// How long a writer waits for a competing writer before giving up.
 ///
-/// Without this, a second connection touching the file — `pacc doctor` run
+/// Without this, a second connection touching the file — `raven doctor` run
 /// while the GUI is open — fails instantly with `SQLITE_BUSY` instead of
 /// waiting the few milliseconds a write actually takes.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -106,7 +108,7 @@ impl Db {
 
     /// Open a private in-memory database, migrated to the latest schema.
     ///
-    /// For tests and for `pacc calc`-style dry runs. The contents vanish when
+    /// For tests and for `raven calc`-style dry runs. The contents vanish when
     /// the [`Db`] drops.
     pub fn open_in_memory() -> Result<Db> {
         let conn = Connection::open_in_memory()?;
@@ -191,8 +193,8 @@ impl Db {
     ///
     /// `VACUUM INTO` rather than a file copy or the backup API: it produces
     /// **one** defragmented file, with the WAL already folded in. Copying
-    /// `pacc.db` alone in WAL mode gives you a backup that is missing every
-    /// committed write still sitting in `pacc.db-wal` — which looks fine until
+    /// `raven.db` alone in WAL mode gives you a backup that is missing every
+    /// committed write still sitting in `raven.db-wal` — which looks fine until
     /// the day you need it. It also takes a read lock rather than blocking
     /// writers.
     ///
@@ -267,7 +269,7 @@ impl Durability {
             };
         }
         Durability {
-            // WAL lets a reader (a report, `pacc doctor`) run while a write is
+            // WAL lets a reader (a report, `raven doctor`) run while a write is
             // in flight, and survives a crash mid-write. An in-memory database
             // has no journal file to write, so SQLite silently keeps "memory"
             // mode; asking for it there is noise, not an error.
@@ -320,7 +322,7 @@ mod tests {
     #[test]
     fn on_disk_opens_in_wal_and_reopening_is_idempotent() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("pacc.db");
+        let path = dir.path().join("raven.db");
 
         {
             let db = Db::open(&path).unwrap();
@@ -510,7 +512,7 @@ mod tests {
     #[test]
     fn backup_writes_one_readable_file() {
         let dir = tempfile::tempdir().unwrap();
-        let src = dir.path().join("pacc.db");
+        let src = dir.path().join("raven.db");
         let dest = dir.path().join("backup.db");
 
         let db = Db::open(&src).unwrap();

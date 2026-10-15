@@ -1,7 +1,7 @@
-//! `pacc` — headless CLI for the personal accounting app.
+//! `raven` — headless CLI for Raven Budgeting.
 //!
 //! This is not throwaway scaffolding. It is the enforcement mechanism for the
-//! core/UI boundary: if `pacc` can do everything the GUI can, then the core is
+//! core/UI boundary: if `raven` can do everything the GUI can, then the core is
 //! genuinely UI-agnostic and a second frontend is a rendering exercise rather
 //! than a re-implementation. It also stays useful forever for backfills,
 //! debugging, and integrity checks.
@@ -13,7 +13,7 @@
 //!
 //! Rust sets `SIGPIPE` to `SIG_IGN` before `main` runs, so a write to a closed
 //! pipe returns `EPIPE` instead of killing the process — and `println!`
-//! unwraps that into a panic. The visible result is that `pacc report | head`
+//! unwraps that into a panic. The visible result is that `raven report | head`
 //! prints its first lines and then dies with "failed printing to stdout:
 //! Broken pipe" and exit code 101, which any shell script reads as a real
 //! failure. Piping into `head`, `grep -m1`, or quitting `less` early is
@@ -21,13 +21,14 @@
 //! goes through [`outln!`].
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use chrono::{Local, NaiveDate, Utc};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use raven_core::db::integrity::Severity;
-use raven_core::db::{Db, SCHEMA_VERSION, check_all, seed_defaults};
+use raven_core::db::{Db, SCHEMA_VERSION, check_all, move_legacy_database, seed_defaults};
 use raven_core::domain::budget_calc::{OnTrack, Period, monthly_contribution};
 use raven_core::domain::reconcile::{AmountEntry, AmountField, Amounts, TaxContext, reconcile};
 use raven_core::domain::splits::{LineItemDraft, SplitAmount, SplitDraft, SplitPlan, plan_splits};
@@ -49,7 +50,7 @@ use raven_core::{CategoryBudgetStatus, DetailLevel, Money, TxnId, YearMonth};
 /// `println!` that treats a closed pipe as a normal end of output.
 ///
 /// See the module docs: `println!` panics on `EPIPE` because Rust ignores
-/// `SIGPIPE`, which turns `pacc list | head` into a crash. Exiting `0` here is
+/// `SIGPIPE`, which turns `raven list | head` into a crash. Exiting `0` here is
 /// what every well-behaved Unix filter does — the reader got what it asked for
 /// and stopped listening, which is not this program's error.
 macro_rules! outln {
@@ -70,11 +71,11 @@ fn write_line(args: std::fmt::Arguments<'_>) {
 }
 
 #[derive(Parser)]
-#[command(name = "pacc", version, about = "Personal accounting — headless CLI")]
+#[command(name = "raven", version, about = "Raven Budgeting — headless CLI")]
 struct Cli {
-    /// Database file. Defaults to `$PACC_DB`, else
-    /// `$XDG_DATA_HOME/personal-accounting/pacc.db`, else
-    /// `~/.local/share/personal-accounting/pacc.db`.
+    /// Database file. Defaults to `$RAVEN_DB`, else
+    /// `$XDG_DATA_HOME/raven-budgeting/raven.db`, else
+    /// `~/.local/share/raven-budgeting/raven.db`.
     ///
     /// Path resolution lives here and only here. `raven-core` never
     /// discovers a path — it is handed one — because path-discovery crates
@@ -94,8 +95,8 @@ enum Command {
     /// Reconcile subtotal/tax/total and preview a split, without a database.
     ///
     /// Examples:
-    ///   pacc calc --total 54.32 --rate 8.375
-    ///   pacc calc --total 100.00 --split 33.33 --split 33.33 --split remainder
+    ///   raven calc --total 54.32 --rate 8.375
+    ///   raven calc --total 100.00 --split 33.33 --split 33.33 --split remainder
     #[command(verbatim_doc_comment)]
     Calc(CalcArgs),
     /// Create the database, migrate it, and install the default categories.
@@ -110,9 +111,9 @@ enum Command {
     /// Record a transaction.
     ///
     /// Examples:
-    ///   pacc add --total 54.32 --merchant H-E-B --category Groceries
-    ///   pacc add --subtotal 50.00 --tax 4.19 --split "Groceries=30.00" --split "Household=remainder"
-    ///   pacc add --total 20.00 --category Groceries --item "Milk=3.49" --item "1:Bread=16.51"
+    ///   raven add --total 54.32 --merchant H-E-B --category Groceries
+    ///   raven add --subtotal 50.00 --tax 4.19 --split "Groceries=30.00" --split "Household=remainder"
+    ///   raven add --total 20.00 --category Groceries --item "Milk=3.49" --item "1:Bread=16.51"
     #[command(verbatim_doc_comment)]
     Add(AddArgs),
     /// List transactions, newest first.
@@ -126,7 +127,7 @@ enum Command {
     /// what re-saving it does.
     #[command(verbatim_doc_comment)]
     Delete(ShowArgs),
-    /// Record a total now and categorize it later, from `pacc inbox`.
+    /// Record a total now and categorize it later, from `raven inbox`.
     QuickAdd(QuickAddArgs),
     /// The needs-categorizing queue, with the command to clear each entry.
     Inbox(InboxArgs),
@@ -139,33 +140,33 @@ enum Command {
     /// Write the transactions to a spreadsheet, one row per split.
     ///
     /// Examples:
-    ///   pacc export --to 2026.xlsx --year 2026
-    ///   pacc export --to august.csv --month 2026-08
+    ///   raven export --to 2026.xlsx --year 2026
+    ///   raven export --to august.csv --month 2026-08
     #[command(verbatim_doc_comment)]
     Export(ExportArgs),
     /// List store locations and set their sales-tax rates.
     ///
     /// Examples:
-    ///   pacc location
-    ///   pacc location --name Home --rate 7.75
-    ///   pacc location --name "Boise, ID" --rate 6 --home
+    ///   raven location
+    ///   raven location --name Home --rate 7.75
+    ///   raven location --name "Boise, ID" --rate 6 --home
     #[command(verbatim_doc_comment)]
     Location(LocationArgs),
     /// Set budgets, and see how they are funded and how they are spent.
     ///
     /// Examples:
-    ///   pacc budget set --category "Car Insurance" --amount 1200 --period yearly
-    ///   pacc budget set --category Groceries --amount 400
-    ///   pacc budget status --month 2026-08
-    ///   pacc budget adjust --category "Car Insurance" --month 2026-03 --amount 1200
+    ///   raven budget set --category "Car Insurance" --amount 1200 --period yearly
+    ///   raven budget set --category Groceries --amount 400
+    ///   raven budget status --month 2026-08
+    ///   raven budget adjust --category "Car Insurance" --month 2026-03 --amount 1200
     #[command(verbatim_doc_comment)]
     Budget(BudgetArgs),
     /// Budgeted vs actual, categories down and months across.
     ///
     /// Examples:
-    ///   pacc report --year 2026
-    ///   pacc report --year 2026 --basis cashflow
-    ///   pacc report --from 2026-01 --to 2026-06
+    ///   raven report --year 2026
+    ///   raven report --year 2026 --basis cashflow
+    ///   raven report --from 2026-01 --to 2026-06
     #[command(verbatim_doc_comment)]
     Report(ReportArgs),
     /// Show or refresh Utah's published sales-tax rates.
@@ -174,9 +175,9 @@ enum Command {
     /// this reports which quarter is installed and whether it is current.
     ///
     /// Examples:
-    ///   pacc rates
-    ///   pacc rates --update
-    ///   pacc rates --file 26q4combined.xlsx
+    ///   raven rates
+    ///   raven rates --update
+    ///   raven rates --file 26q4combined.xlsx
     #[command(verbatim_doc_comment)]
     Rates(RatesArgs),
     /// Exchange changes with another device, through a file.
@@ -187,10 +188,10 @@ enum Command {
     /// makes any of them work.
     ///
     /// Examples:
-    ///   pacc sync id
-    ///   pacc sync export --out ~/Dropbox/pacc/laptop.paccsync
-    ///   pacc sync import ~/Dropbox/pacc/phone.paccsync
-    ///   pacc sync status
+    ///   raven sync id
+    ///   raven sync export --out ~/Dropbox/raven/laptop.paccsync
+    ///   raven sync import ~/Dropbox/raven/phone.paccsync
+    ///   raven sync status
     #[command(verbatim_doc_comment)]
     Sync(SyncArgs),
 }
@@ -225,7 +226,7 @@ struct SyncExportArgs {
 
     /// Which device the bundle is for. Defaults to the only peer this
     /// database syncs with; with several it refuses rather than guess, because
-    /// guessing sends one device's history to another. `pacc sync id` prints
+    /// guessing sends one device's history to another. `raven sync id` prints
     /// the names.
     #[arg(long, value_name = "DEVICE")]
     peer: Option<String>,
@@ -249,7 +250,7 @@ struct SyncImportArgs {
 struct PhraseArgs {
     /// The pairing phrase, the same on both devices.
     ///
-    /// Defaults to `$PACC_SYNC_PHRASE`, which is the better of the two: an
+    /// Defaults to `$RAVEN_SYNC_PHRASE`, which is the better of the two: an
     /// argument is visible in `ps` and lands in the shell's history file,
     /// where a phrase that protects a household's whole ledger should not be.
     ///
@@ -276,14 +277,14 @@ impl PhraseArgs {
         // reports.
         let from_env = non_empty_env(SYNC_PHRASE_ENV).context(
             "a sync file needs a pairing phrase, and none was given.\n\
-                 Pass --phrase, or set PACC_SYNC_PHRASE in the environment \
+                 Pass --phrase, or set RAVEN_SYNC_PHRASE in the environment \
                  (better: an argument is visible in `ps` and in your shell history).\n\
                  It is the same phrase on both devices, and it is what the file is \
                  encrypted with — nothing can read a bundle whose phrase is lost.",
         )?;
         from_env.into_string().map_err(|_| {
             anyhow::anyhow!(
-                "PACC_SYNC_PHRASE is not valid UTF-8; set it to text both devices can type"
+                "RAVEN_SYNC_PHRASE is not valid UTF-8; set it to text both devices can type"
             )
         })
     }
@@ -298,7 +299,7 @@ struct RatesArgs {
     /// Install a workbook already on disk, instead of downloading one.
     ///
     /// For a machine with no route to the internet: fetch the file elsewhere
-    /// and carry it over. The URL is printed by `pacc rates`.
+    /// and carry it over. The URL is printed by `raven rates`.
     #[arg(long, value_name = "PATH", conflicts_with = "update")]
     file: Option<PathBuf>,
 
@@ -555,7 +556,7 @@ struct ExportArgs {
     from: Option<NaiveDate>,
 
     /// Latest date, inclusive. Spelled `--to-date` rather than `--to` because
-    /// `--to` is already the destination file, as it is for `pacc backup`.
+    /// `--to` is already the destination file, as it is for `raven backup`.
     #[arg(long = "to-date", visible_alias = "until", value_name = "YYYY-MM-DD")]
     to_date: Option<NaiveDate>,
 
@@ -654,7 +655,7 @@ struct AddArgs {
     #[arg(long)]
     itemized: bool,
 
-    /// Flag for review, so it shows up in `pacc inbox`.
+    /// Flag for review, so it shows up in `raven inbox`.
     #[arg(long)]
     needs_review: bool,
 
@@ -701,7 +702,7 @@ struct ListArgs {
 
 #[derive(Args)]
 struct ShowArgs {
-    /// Transaction id, as printed by `pacc list`.
+    /// Transaction id, as printed by `raven list`.
     id: i64,
 }
 
@@ -729,10 +730,10 @@ struct InboxArgs {
 
 #[derive(Args)]
 struct CategorizeArgs {
-    /// Transaction id, as printed by `pacc inbox`.
+    /// Transaction id, as printed by `raven inbox`.
     id: i64,
 
-    /// A split, repeatable. Same syntax as `pacc add --split`.
+    /// A split, repeatable. Same syntax as `raven add --split`.
     #[arg(long = "split", value_name = "SPEC", required = true, value_parser = parse_split_spec)]
     splits: Vec<SplitSpec>,
 }
@@ -829,13 +830,13 @@ fn main() -> anyhow::Result<()> {
 
     match &cli.command {
         Command::Version => {
-            outln!("pacc {}", env!("CARGO_PKG_VERSION"));
+            outln!("raven {}", env!("CARGO_PKG_VERSION"));
         }
         Command::Calc(args) => run_calc(args)?,
         Command::Init => run_init(&cli.db_path()?)?,
         Command::Doctor => {
             if !run_doctor(&cli.db_path()?)? {
-                // A non-zero exit is what makes `pacc doctor` usable from a
+                // A non-zero exit is what makes `raven doctor` usable from a
                 // pre-backup script or a CI step.
                 std::process::exit(1);
             }
@@ -911,10 +912,10 @@ fn run_rates(path: &Path, args: &RatesArgs) -> anyhow::Result<()> {
             if release.quarter == current.to_string() {
                 outln!("  status     current");
             } else {
-                outln!("  status     superseded by {current} — run `pacc rates --update`");
+                outln!("  status     superseded by {current} — run `raven rates --update`");
             }
         }
-        None => outln!("no rates installed — run `pacc init`"),
+        None => outln!("no rates installed — run `raven init`"),
     }
     Ok(())
 }
@@ -960,7 +961,7 @@ fn download(url: &str) -> anyhow::Result<Vec<u8>> {
 }
 
 /// The environment variable that carries the pairing phrase.
-const SYNC_PHRASE_ENV: &str = "PACC_SYNC_PHRASE";
+const SYNC_PHRASE_ENV: &str = "RAVEN_SYNC_PHRASE";
 
 /// Who a first bundle is addressed to, when there is nobody to address it to.
 ///
@@ -990,7 +991,7 @@ fn run_sync_id(path: &Path) -> anyhow::Result<()> {
         outln!();
         outln!(
             "Pair one by exporting a bundle and reading it there:\n  \
-             pacc sync export --out FILE"
+             raven sync export --out FILE"
         );
         return Ok(());
     }
@@ -1000,14 +1001,14 @@ fn run_sync_id(path: &Path) -> anyhow::Result<()> {
         // Named because it is what `--peer` takes, and what a watermark is
         // kept against.
         if peers.len() == 1 {
-            outln!("  {peer}  (the default for `pacc sync export`)");
+            outln!("  {peer}  (the default for `raven sync export`)");
         } else {
             outln!("  {peer}");
         }
     }
     if peers.len() > 1 {
         outln!();
-        outln!("With several, `pacc sync export` needs `--peer DEVICE`: guessing would send");
+        outln!("With several, `raven sync export` needs `--peer DEVICE`: guessing would send");
         outln!("one device's history to another, which is worse than asking.");
     }
     Ok(())
@@ -1027,9 +1028,9 @@ fn run_sync_export(path: &Path, args: &SyncExportArgs) -> anyhow::Result<()> {
     let db = open_existing(path)?;
     let phrase = args.phrase.resolve()?;
 
-    // Checked before the bundle is built, like `pacc export`: producing the
+    // Checked before the bundle is built, like `raven export`: producing the
     // whole thing and then refusing to write it wastes the user's time. There
-    // is no `--force` on purpose — `pacc backup` takes the same line, and for
+    // is no `--force` on purpose — `raven backup` takes the same line, and for
     // the same reason, that a file you cannot get back is data until its owner
     // says otherwise. `create_new` below is what actually closes the race.
     anyhow::ensure!(
@@ -1074,7 +1075,7 @@ fn run_sync_export(path: &Path, args: &SyncExportArgs) -> anyhow::Result<()> {
         None => {
             // Nothing to mark it against. A watermark names a device, and
             // inventing a row for `(unpaired)` would make it the "only peer"
-            // that `--peer`-less exports and `pacc sync status` then talk
+            // that `--peer`-less exports and `raven sync status` then talk
             // about forever, while the real device's watermark stayed empty.
             outln!("  this is the first bundle of a pairing: nothing here knows the other");
             outln!("  device yet, so nothing is recorded as sent and the next export will");
@@ -1170,7 +1171,7 @@ fn run_sync_import(path: &Path, args: &SyncImportArgs) -> anyhow::Result<()> {
         );
         outln!("and the earlier one is kept rather than dropped, because a ledger that silently");
         outln!("drops somebody's correction is a ledger neither person trusts. Any receipt among");
-        outln!("them is flagged for review in `pacc inbox`.");
+        outln!("them is flagged for review in `raven inbox`.");
     }
     if !applied.deferred.is_empty() {
         outln!();
@@ -1192,7 +1193,7 @@ fn run_sync_import(path: &Path, args: &SyncImportArgs) -> anyhow::Result<()> {
 /// A name collision here has one overwhelmingly likely cause, and the raw
 /// SQLite text ("UNIQUE constraint failed: category_group.name") describes the
 /// symptom rather than it. Two databases that were each created with
-/// `pacc init` have each seeded their own chart of accounts: same names,
+/// `raven init` have each seeded their own chart of accounts: same names,
 /// different uuids, so the arriving rows are new things that happen to be
 /// called what the local ones are called. A second device is meant to *start*
 /// from the first one's data rather than seed its own.
@@ -1204,7 +1205,7 @@ fn explain_import(error: raven_core::CoreError) -> anyhow::Error {
         return error.context(
             "this device already has a row named the same as one in the file, under a \
              different identity. That is what two separately seeded databases look like \
-             to each other: `pacc init` installs its own chart of accounts, and two of \
+             to each other: `raven init` installs its own chart of accounts, and two of \
              them are two sets of rows with matching names. A second device has to begin \
              from the first one's data, not from its own seed.",
         );
@@ -1253,7 +1254,7 @@ fn run_sync_status(path: &Path) -> anyhow::Result<()> {
             outln!("conflicts  {n} open");
             outln!("  Both devices changed the same thing. The later edit is in place and the");
             outln!("  earlier one is kept rather than dropped. Any receipt among them is flagged");
-            outln!("  for review in `pacc inbox`.");
+            outln!("  for review in `raven inbox`.");
         }
     }
     Ok(())
@@ -1323,14 +1324,48 @@ fn now_millis() -> u64 {
 }
 
 impl Cli {
-    /// `--db`, else the environment, else the XDG default.
+    /// `--db`, else the environment, else the XDG default — moving the
+    /// database there first if an older release left it under its old name.
+    ///
+    /// Only the default is ever moved. A path given with `--db` or
+    /// `$RAVEN_DB` is the user saying which file they mean, and it is opened
+    /// exactly as given.
     fn db_path(&self) -> anyhow::Result<PathBuf> {
         if let Some(p) = &self.db {
             return Ok(p.clone());
         }
-        default_db_path()
+        let resolved = default_db_path(non_empty_env)?;
+        if let Some(legacy) = &resolved.legacy {
+            let moved = move_legacy_database(legacy, &resolved.path).with_context(|| {
+                format!(
+                    "could not move {} to {}",
+                    legacy.display(),
+                    resolved.path.display()
+                )
+            })?;
+            if moved {
+                // stderr, so that a command whose output is being piped
+                // somewhere still says where the books went.
+                eprintln!("moved {} to {}", legacy.display(), resolved.path.display());
+            }
+        }
+        Ok(resolved.path)
     }
 }
+
+/// Where the database is, and where a release from before the rename kept it.
+#[derive(Debug, PartialEq, Eq)]
+struct DefaultDb {
+    path: PathBuf,
+    /// `None` when the path came from `$RAVEN_DB`, which is never moved.
+    legacy: Option<PathBuf>,
+}
+
+/// The directory under the data directory, and the file in it, that releases
+/// before the rename to Raven Budgeting used. Named here only so that
+/// [`Cli::db_path`] can move a database it finds there.
+const LEGACY_DIR: &str = "personal-accounting";
+const LEGACY_FILE: &str = "pacc.db";
 
 /// The default database location.
 ///
@@ -1338,23 +1373,32 @@ impl Cli {
 /// place in the workspace that knows a filesystem convention, and keeping it
 /// to a dozen lines here is what lets `raven-core` stay path-free — and
 /// therefore reusable on Android, where those crates are actively wrong.
-fn default_db_path() -> anyhow::Result<PathBuf> {
-    if let Some(p) = non_empty_env("PACC_DB") {
-        return Ok(PathBuf::from(p));
+///
+/// `env` is the environment, passed in so the rules can be tested without
+/// mutating the process's own, which every other test thread can see.
+fn default_db_path(env: impl Fn(&str) -> Option<OsString>) -> anyhow::Result<DefaultDb> {
+    if let Some(p) = env("RAVEN_DB") {
+        return Ok(DefaultDb {
+            path: PathBuf::from(p),
+            legacy: None,
+        });
     }
-    let base = match non_empty_env("XDG_DATA_HOME") {
+    let base = match env("XDG_DATA_HOME") {
         Some(v) => PathBuf::from(v),
         None => PathBuf::from(
-            non_empty_env("HOME")
-                .context("neither --db, $PACC_DB, $XDG_DATA_HOME nor $HOME is set; pass --db")?,
+            env("HOME")
+                .context("neither --db, $RAVEN_DB, $XDG_DATA_HOME nor $HOME is set; pass --db")?,
         )
         .join(".local")
         .join("share"),
     };
-    Ok(base.join("personal-accounting").join("pacc.db"))
+    Ok(DefaultDb {
+        path: base.join("raven-budgeting").join("raven.db"),
+        legacy: Some(base.join(LEGACY_DIR).join(LEGACY_FILE)),
+    })
 }
 
-fn non_empty_env(key: &str) -> Option<std::ffi::OsString> {
+fn non_empty_env(key: &str) -> Option<OsString> {
     std::env::var_os(key).filter(|v| !v.is_empty())
 }
 
@@ -1365,7 +1409,7 @@ fn non_empty_env(key: &str) -> Option<std::ffi::OsString> {
 fn open_existing(path: &Path) -> anyhow::Result<Db> {
     anyhow::ensure!(
         path.exists(),
-        "no database at {} — run `pacc init` first, or pass --db",
+        "no database at {} — run `raven init` first, or pass --db",
         path.display()
     );
     Db::open(path).with_context(|| format!("could not open {}", path.display()))
@@ -1547,7 +1591,7 @@ fn run_add(path: &Path, args: &AddArgs) -> anyhow::Result<()> {
         splits,
         // Passing --item means the receipt is itemized; saying so twice is
         // noise, and storing line items under a 'grouped' transaction is a
-        // state `pacc doctor` reports as a mismatch.
+        // state `raven doctor` reports as a mismatch.
         detail_level: (args.itemized || !args.items.is_empty()).then_some(DetailLevel::Itemized),
         notes: args.note.clone(),
         needs_review: args.needs_review,
@@ -1594,7 +1638,7 @@ fn run_quick_add(path: &Path, args: &QuickAddArgs) -> anyhow::Result<()> {
         args.total.to_display_string(),
         args.date
     );
-    outln!("categorize it with: pacc categorize {id} --split \"NAME=remainder\"");
+    outln!("categorize it with: raven categorize {id} --split \"NAME=remainder\"");
     Ok(())
 }
 
@@ -1628,7 +1672,7 @@ fn run_list(path: &Path, args: &ListArgs) -> anyhow::Result<()> {
         // filter", never "only the reviewed ones".
         needs_review: args.needs_review.then_some(true),
         include_archived: args.all,
-        // Newest first, which is what `pacc list` has always shown and what a
+        // Newest first, which is what `raven list` has always shown and what a
         // terminal reader wants at the top.
         sort: TxnSort::default(),
         limit: (args.limit > 0).then_some(args.limit),
@@ -1703,8 +1747,8 @@ fn run_inbox(cli: &Cli, args: &InboxArgs) -> anyhow::Result<()> {
     // genuinely copy-pasteable rather than "the right command for some other
     // database".
     let prefix = match &cli.db {
-        Some(p) => format!("pacc --db {} ", p.display()),
-        None => "pacc ".to_string(),
+        Some(p) => format!("raven --db {} ", p.display()),
+        None => "raven ".to_string(),
     };
 
     let merchant_width = txns
@@ -1881,7 +1925,7 @@ fn run_location(path: &Path, args: &LocationArgs) -> anyhow::Result<()> {
 fn list_locations(db: &raven_core::Db) -> anyhow::Result<()> {
     let all = locations::list(db)?;
     if all.is_empty() {
-        outln!("no locations yet — `pacc location --name NAME --rate PERCENT` adds one");
+        outln!("no locations yet — `raven location --name NAME --rate PERCENT` adds one");
         return Ok(());
     }
 
@@ -1897,7 +1941,7 @@ fn list_locations(db: &raven_core::Db) -> anyhow::Result<()> {
     outln!();
     outln!(
         "A rate only prefills an editable estimate. The receipt's own tax always wins,\n\
-         and `--tax` on `pacc add` is never overwritten."
+         and `--tax` on `raven add` is never overwritten."
     );
     Ok(())
 }
@@ -2029,7 +2073,7 @@ fn run_budget_list(path: &Path, args: &BudgetMonthArgs) -> anyhow::Result<()> {
 
     if lines.is_empty() {
         outln!("no budgets in force in {month}");
-        outln!("  set one with: pacc budget set --category NAME --amount N");
+        outln!("  set one with: raven budget set --category NAME --amount N");
         return Ok(());
     }
 
@@ -2166,7 +2210,7 @@ fn run_budget_status(path: &Path, args: &BudgetMonthArgs) -> anyhow::Result<()> 
         if !idle.is_empty() {
             outln!("  {} more with nothing spent in {month}", idle.len());
         }
-        outln!("  set one with: pacc budget set --category NAME --amount N");
+        outln!("  set one with: raven budget set --category NAME --amount N");
     }
 
     outln!();
@@ -2175,7 +2219,7 @@ fn run_budget_status(path: &Path, args: &BudgetMonthArgs) -> anyhow::Result<()> 
          more has been spent than this cycle's budget. They are different questions, and\n\
          funding asks a monthly line what is still unpaid — rent settled in full is on track,\n\
          untouched it is behind by the whole month — while a sinking fund is behind until the\n\
-         money is recorded as set aside: pacc budget contribute --category NAME --month YYYY-MM."
+         money is recorded as set aside: raven budget contribute --category NAME --month YYYY-MM."
     );
     Ok(())
 }
@@ -2223,7 +2267,7 @@ fn run_budget_adjust(path: &Path, args: &BudgetAdjustArgs) -> anyhow::Result<()>
 /// times a year to mean "yes, as scheduled" is the kind of friction that ends
 /// with nobody recording anything and every fund reading `behind` forever.
 /// Defaulting to [`monthly_contribution`] turns the ordinary case into
-/// `pacc budget contribute --category "Car Insurance" --month 2026-08` and
+/// `raven budget contribute --category "Car Insurance" --month 2026-08` and
 /// leaves `--amount` for the month that was short — which is the month worth
 /// spending keystrokes on.
 ///
@@ -2503,7 +2547,7 @@ fn run_export(path: &Path, args: &ExportArgs) -> anyhow::Result<()> {
 
     // Checked before the export runs, not after: producing a megabyte of
     // spreadsheet and then refusing to write it wastes the user's time, and
-    // this matches `pacc backup`'s stance that an existing file is data until
+    // this matches `raven backup`'s stance that an existing file is data until
     // the user says otherwise.
     anyhow::ensure!(
         args.force || !args.to.exists(),
@@ -2546,7 +2590,7 @@ fn run_export(path: &Path, args: &ExportArgs) -> anyhow::Result<()> {
 impl ExportArgs {
     /// `--format`, else the extension of `--to`, else xlsx.
     ///
-    /// Guessing from the extension is what makes `pacc export --to x.csv` do
+    /// Guessing from the extension is what makes `raven export --to x.csv` do
     /// the obvious thing; an unrecognised extension falls back rather than
     /// erroring, because the user has already said where the file goes.
     fn resolved_format(&self) -> ExportFormat {
@@ -3236,6 +3280,51 @@ fn parse_split(s: &str) -> Result<SplitAmount, String> {
 mod tests {
     use super::*;
 
+    /// An environment holding exactly `vars`, and nothing from the process's.
+    fn env(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
+        let vars: Vec<(String, OsString)> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), OsString::from(v)))
+            .collect();
+        move |key| {
+            vars.iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.clone())
+                .filter(|v| !v.is_empty())
+        }
+    }
+
+    #[test]
+    fn the_default_path_carries_the_legacy_one_beside_it() {
+        assert_eq!(
+            default_db_path(env(&[("HOME", "/home/u")])).unwrap(),
+            DefaultDb {
+                path: PathBuf::from("/home/u/.local/share/raven-budgeting/raven.db"),
+                legacy: Some(PathBuf::from(
+                    "/home/u/.local/share/personal-accounting/pacc.db"
+                )),
+            }
+        );
+        assert_eq!(
+            default_db_path(env(&[("HOME", "/home/u"), ("XDG_DATA_HOME", "/x")])).unwrap(),
+            DefaultDb {
+                path: PathBuf::from("/x/raven-budgeting/raven.db"),
+                legacy: Some(PathBuf::from("/x/personal-accounting/pacc.db")),
+            }
+        );
+    }
+
+    #[test]
+    fn an_explicit_raven_db_is_never_moved() {
+        assert_eq!(
+            default_db_path(env(&[("RAVEN_DB", "/books.db"), ("HOME", "/home/u")])).unwrap(),
+            DefaultDb {
+                path: PathBuf::from("/books.db"),
+                legacy: None,
+            }
+        );
+    }
+
     #[test]
     fn percent_to_ppm() {
         assert_eq!(parse_percent_ppm("8.375").unwrap(), 83_750);
@@ -3343,7 +3432,7 @@ mod tests {
 
     #[test]
     fn the_documented_examples_work() {
-        // pacc calc --total 54.32 --rate 8.375
+        // raven calc --total 54.32 --rate 8.375
         let a = reconcile(
             &AmountEntry {
                 total: Some(Money::from_cents(5432)),
@@ -3358,7 +3447,7 @@ mod tests {
         assert!(a.tax_is_estimated);
         assert_eq!(a.subtotal + a.tax, a.total);
 
-        // pacc calc --total 100.00 --split 33.33 --split 33.33 --split remainder
+        // raven calc --total 100.00 --split 33.33 --split 33.33 --split remainder
         let a = reconcile(
             &AmountEntry {
                 total: Some(Money::from_cents(10_000)),

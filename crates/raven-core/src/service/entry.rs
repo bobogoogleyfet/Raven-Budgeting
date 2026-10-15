@@ -199,7 +199,7 @@ pub fn preview_transaction(db: &Db, draft: &TransactionDraft) -> Result<Transact
 /// [`preview_transaction`], with the location's tax rate overridden.
 ///
 /// The rate normally comes from the location, because that is where a sales
-/// tax rate actually lives. This exists for the one-off — `pacc add --rate
+/// tax rate actually lives. This exists for the one-off — `raven add --rate
 /// 8.375` at a store the user is not going to record — and it is threaded
 /// through rather than pre-computed by the caller for one reason:
 /// `tax_is_estimated`. A frontend that reconciled the amounts itself and
@@ -242,7 +242,7 @@ pub fn preview_transaction_with_rate(
     // line items -- `repeat_last` does exactly that, since it reuses a receipt's
     // categories but not the groceries you bought last time -- and storing the
     // claim anyway leaves a row that `check_all` reports as DetailLevelMismatch
-    // forever. That is the failure mode `pacc doctor` is least able to survive:
+    // forever. That is the failure mode `raven doctor` is least able to survive:
     // a warning count that ordinary use makes permanently non-zero is a warning
     // count nobody reads. Downgrading here also keeps the preview honest, which
     // is the entire contract of a preview -- it must be what gets written.
@@ -1016,7 +1016,7 @@ fn resolve_context(
 /// everything.
 ///
 /// Synthesising here rather than making the caller do it is what lets
-/// `pacc quick-add` and a one-field mobile form exist at all — and it means
+/// `raven quick-add` and a one-field mobile form exist at all — and it means
 /// preview and save synthesise *identically*, because they call this.
 fn effective_splits(
     db: &Db,

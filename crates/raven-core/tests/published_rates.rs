@@ -116,7 +116,7 @@ fn a_jurisdiction_is_found_by_the_name_a_person_would_type() {
     let db = db_with_rates();
     // The state publishes "Highland"; a person writes "Highland, UT", and so
     // does every location this app made before the table existed. An exact
-    // match found nothing here, so `pacc location --name "Highland, UT"`
+    // match found nothing here, so `raven location --name "Highland, UT"`
     // created the place at 0% and taxed every receipt against it at nothing.
     let found = tax_areas::find_by_name(&db, "Highland, UT")
         .expect("lookup")

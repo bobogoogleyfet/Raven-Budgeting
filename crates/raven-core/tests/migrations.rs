@@ -70,7 +70,7 @@ const MIGRATION_HASHES: &[(&str, &str)] = &[
 
 /// `PRAGMA user_version` after `to_latest()`. `rusqlite_migration` sets it to
 /// the number of applied migrations, so this must track `MIGRATION_HASHES`.
-/// `pacc doctor` prints it.
+/// `raven doctor` prints it.
 const EXPECTED_USER_VERSION: i64 = 9;
 
 fn sha256_hex(bytes: &str) -> String {

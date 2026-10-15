@@ -11,14 +11,14 @@ plugins {
 // where the real database lives — so it takes a package of its own and sits
 // beside the real app instead of replacing it.
 //
-// Keyed on the same PACC_DEMO flag the Dart side reads, so no build can be a
+// Keyed on the same RAVEN_DEMO flag the Dart side reads, so no build can be a
 // demo to Dart and the real app to Android. Flutter hands its --dart-define
 // values to Gradle as one comma-separated list of base64 "KEY=VALUE" strings.
 val isDemo: Boolean = project.findProperty("dart-defines")
     ?.toString()
     ?.split(",")
     ?.filter { it.isNotEmpty() }
-    ?.any { String(Base64.getDecoder().decode(it)) == "PACC_DEMO=true" }
+    ?.any { String(Base64.getDecoder().decode(it)) == "RAVEN_DEMO=true" }
     ?: false
 
 android {

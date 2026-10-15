@@ -364,7 +364,7 @@ pub struct SplitDraftDto {
 
 /// The needs-categorizing queue, newest first.
 ///
-/// `pacc quick-add 42.18` records a total in the checkout line and files it
+/// `raven quick-add 42.18` records a total in the checkout line and files it
 /// under Uncategorized so the decision can happen later. This is later.
 pub async fn needs_categorizing() -> Result<Vec<crate::api::transactions::TxnSummaryDto>, String> {
     let db = db::locked()?;

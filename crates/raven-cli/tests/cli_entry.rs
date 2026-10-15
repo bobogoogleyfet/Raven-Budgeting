@@ -1,4 +1,4 @@
-//! Black-box tests for the `pacc` write path.
+//! Black-box tests for the `raven` write path.
 //!
 //! These run the real binary against a real database file, which is the only
 //! way to exercise the parts nothing else covers: clap's argument wiring, the
@@ -22,7 +22,7 @@ use raven_core::repo::{categories, merchants, transactions};
 use raven_core::{CategoryGroupId, TxnId};
 use tempfile::TempDir;
 
-/// The outcome of one `pacc` invocation.
+/// The outcome of one `raven` invocation.
 struct Run {
     ok: bool,
     /// stdout and stderr together: which stream a diagnostic lands on is a
@@ -35,7 +35,7 @@ impl Run {
     fn expect_ok(self, what: &str) -> String {
         assert!(
             self.ok,
-            "`pacc {what}` must succeed; output was:\n{}",
+            "`raven {what}` must succeed; output was:\n{}",
             self.text
         );
         self.text
@@ -45,7 +45,7 @@ impl Run {
     fn expect_failure(self, what: &str) -> String {
         assert!(
             !self.ok,
-            "`pacc {what}` must exit non-zero; output was:\n{}",
+            "`raven {what}` must exit non-zero; output was:\n{}",
             self.text
         );
         self.text
@@ -61,16 +61,16 @@ struct Fixture {
 impl Fixture {
     fn new() -> Fixture {
         let dir = tempfile::tempdir().expect("tempdir");
-        let db = dir.path().join("pacc.db");
+        let db = dir.path().join("raven.db");
         let f = Fixture { _dir: dir, db };
         f.run(&["init"]).expect_ok("init");
         f
     }
 
     fn run(&self, args: &[&str]) -> Run {
-        let mut cmd = Command::cargo_bin("pacc").expect("the pacc binary must build");
+        let mut cmd = Command::cargo_bin("raven").expect("the raven binary must build");
         cmd.arg("--db").arg(&self.db);
-        let out = cmd.args(args).output().expect("run pacc");
+        let out = cmd.args(args).output().expect("run raven");
         Run {
             ok: out.status.success(),
             text: format!(
@@ -81,7 +81,7 @@ impl Fixture {
         }
     }
 
-    /// Reopen the file from the test process, once `pacc` has exited.
+    /// Reopen the file from the test process, once `raven` has exited.
     fn open(&self) -> Db {
         Db::open(&self.db).expect("reopen the database")
     }
@@ -509,7 +509,7 @@ fn quick_add_lands_in_the_inbox_and_categorize_empties_it() {
 
 #[test]
 fn the_whole_write_path_leaves_the_database_healthy() {
-    // Everything the CLI can write, into one database, then `pacc doctor`.
+    // Everything the CLI can write, into one database, then `raven doctor`.
     // The invariants that no SQLite constraint can express are exactly the
     // ones a write path breaks quietly, so this is the assertion that makes
     // all the others mean something.

@@ -1,4 +1,4 @@
-//! Black-box tests for `pacc budget` and `pacc report`.
+//! Black-box tests for `raven budget` and `raven report`.
 //!
 //! The milestone's headline promise is a sentence a user can check: a $1200
 //! yearly premium budgeted from January reads, in August, as $100.00 a month
@@ -9,7 +9,7 @@
 //!
 //! A sinking fund's balance is what was actually set aside, not what the
 //! schedule planned, so getting one to $800.00 takes eight recorded
-//! contributions and `pacc budget contribute` is what records them. The tests
+//! contributions and `raven budget contribute` is what records them. The tests
 //! below fund the envelope by running that command, never by reaching past the
 //! CLI to `budgets::set_contribution`: a test that seeds a state no user can
 //! produce would keep passing on the day the command stopped existing, which is
@@ -34,7 +34,7 @@ use raven_core::service::budgets as budget_service;
 use raven_core::{CategoryId, Money, YearMonth};
 use tempfile::TempDir;
 
-/// The outcome of one `pacc` invocation.
+/// The outcome of one `raven` invocation.
 struct Run {
     ok: bool,
     /// stdout and stderr together: which stream a diagnostic lands on is a
@@ -47,7 +47,7 @@ impl Run {
     fn expect_ok(self, what: &str) -> String {
         assert!(
             self.ok,
-            "`pacc {what}` must succeed; output was:\n{}",
+            "`raven {what}` must succeed; output was:\n{}",
             self.text
         );
         self.text
@@ -56,20 +56,20 @@ impl Run {
     /// A non-zero exit *for the reason the test is about*.
     ///
     /// Without the second half, every refusal test in this file would pass
-    /// against a `pacc` that has no `budget` subcommand at all: clap exits
+    /// against a `raven` that has no `budget` subcommand at all: clap exits
     /// non-zero for an unknown subcommand too, and "the command does not
     /// exist" is not the rejection any of these tests is asserting.
     #[track_caller]
     fn expect_failure(self, what: &str) -> String {
         assert!(
             !self.ok,
-            "`pacc {what}` must exit non-zero; output was:\n{}",
+            "`raven {what}` must exit non-zero; output was:\n{}",
             self.text
         );
         let lower = self.text.to_lowercase();
         assert!(
             !lower.contains("unrecognized subcommand") && !lower.contains("unknown subcommand"),
-            "`pacc {what}` must fail on its arguments, not because the command \
+            "`raven {what}` must fail on its arguments, not because the command \
              is missing; output was:\n{}",
             self.text
         );
@@ -86,16 +86,16 @@ struct Fixture {
 impl Fixture {
     fn new() -> Fixture {
         let dir = tempfile::tempdir().expect("tempdir");
-        let db = dir.path().join("pacc.db");
+        let db = dir.path().join("raven.db");
         let f = Fixture { _dir: dir, db };
         f.run(&["init"]).expect_ok("init");
         f
     }
 
     fn run(&self, args: &[&str]) -> Run {
-        let mut cmd = Command::cargo_bin("pacc").expect("the pacc binary must build");
+        let mut cmd = Command::cargo_bin("raven").expect("the raven binary must build");
         cmd.arg("--db").arg(&self.db);
-        let out = cmd.args(args).output().expect("run pacc");
+        let out = cmd.args(args).output().expect("run raven");
         Run {
             ok: out.status.success(),
             text: format!(
@@ -106,7 +106,7 @@ impl Fixture {
         }
     }
 
-    /// Reopen the file from the test process, once `pacc` has exited.
+    /// Reopen the file from the test process, once `raven` has exited.
     fn open(&self) -> Db {
         Db::open(&self.db).expect("reopen the database")
     }
@@ -859,7 +859,7 @@ fn a_report_over_an_explicit_month_range_covers_those_months() {
 
 #[test]
 fn the_whole_budget_path_leaves_the_database_healthy() {
-    // Every budget command the CLI offers, into one database, then `pacc
+    // Every budget command the CLI offers, into one database, then `raven
     // doctor`. Budget lines and adjustments do not participate in the
     // transaction aggregate invariants, so the risk here is the opposite one —
     // a budget write that disturbs something that *does* — and this is what

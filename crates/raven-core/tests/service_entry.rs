@@ -731,7 +731,7 @@ fn repeat_last_returns_a_draft_and_writes_absolutely_nothing() {
 #[test]
 fn repeating_an_itemized_receipt_leaves_the_database_coherent() {
     // Itemizing the weekly grocery run and then repeating it next week is the
-    // most ordinary sequence this feature has. It must not leave `pacc doctor`
+    // most ordinary sequence this feature has. It must not leave `raven doctor`
     // permanently complaining: a warning produced by normal use is a warning
     // nobody reads, and "0 errors, 0 warnings" stops meaning anything.
     let db = seeded_db();

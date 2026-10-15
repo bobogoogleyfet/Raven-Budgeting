@@ -20,14 +20,14 @@ import 'src/sync/lan_sync.dart';
 import 'src/sync/redraw.dart';
 import 'src/theme.dart';
 
-/// Whether this build is the demo: `--dart-define=PACC_DEMO=true`, which is
+/// Whether this build is the demo: `--dart-define=RAVEN_DEMO=true`, which is
 /// what `scripts/demo.sh` passes.
 ///
 /// The demo is a separate app rather than a mode of this one, and this is the
 /// flag every layer keys on — the Android package, the Linux and Windows
 /// window, the Apple bundle, and here the database — so that no build can be
 /// the demo to one of them and the real app to another.
-const bool isDemo = bool.fromEnvironment('PACC_DEMO');
+const bool isDemo = bool.fromEnvironment('RAVEN_DEMO');
 
 Future<void> main() async {
   try {
@@ -62,13 +62,13 @@ Future<void> _start() async {
   await startRust();
 
   // Null on desktop and in a browser, for different reasons: desktop resolves
-  // the path in Rust so the app and `pacc` share one database, and a browser
+  // the path in Rust so the app and `raven` share one database, and a browser
   // has no directory at all — Rust opens its database by name inside the
   // origin's storage. See `appDataDirectory` for the phones.
   final String? appData = await appDataDirectory();
 
   // The demo never resolves to the real database on desktop: it has a
-  // directory of its own beside the real one, and ignores $PACC_DB (see
+  // directory of its own beside the real one, and ignores $RAVEN_DB (see
   // `database_path` in rust/src/api/db.rs).
   final String path = await openDatabase(appDataDir: appData, demo: isDemo);
   // First run asks where the user lives before anything else.

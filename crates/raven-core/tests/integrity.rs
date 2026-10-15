@@ -212,7 +212,7 @@ fn a_grouped_split_with_no_line_items_is_not_a_violation() {
 
 #[test]
 fn several_independent_corruptions_are_all_reported() {
-    // The checker must not stop at the first problem — `pacc doctor` is meant
+    // The checker must not stop at the first problem — `raven doctor` is meant
     // to give a complete picture in one run.
     let db = seeded_db();
     let c = raw(&db);
@@ -238,7 +238,7 @@ fn several_independent_corruptions_are_all_reported() {
 
 #[test]
 fn errors_are_reported_before_warnings() {
-    // `pacc doctor` output is read top-down; the thing that breaks the
+    // `raven doctor` output is read top-down; the thing that breaks the
     // arithmetic must not be buried under advisory notes.
     let db = seeded_db();
     let c = raw(&db);

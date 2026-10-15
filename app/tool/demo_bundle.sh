@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# Give a PACC_DEMO build the demo's bundle id and name, on macOS and iOS.
+# Give a RAVEN_DEMO build the demo's bundle id and name, on macOS and iOS.
 #
 # Run by Xcode as the last build phase of Runner in both ios/ and macos/,
 # after the Info.plist has been written and before the app is signed.
@@ -11,7 +11,7 @@
 # belongs to whichever app has the id. So a demo build takes an id of its own,
 # com.tannerhathaway.app.demo, and calls itself "Raven Demo".
 #
-# Keyed on the same --dart-define=PACC_DEMO=true the Dart side reads, so no
+# Keyed on the same --dart-define=RAVEN_DEMO=true the Dart side reads, so no
 # build can be a demo to Dart and the real app to the system. Xcode never sees
 # a --dart-define as such: the flutter tool writes them into Generated.xcconfig
 # as one DART_DEFINES build setting, a comma-separated list with each
@@ -30,7 +30,7 @@
 # than rewrites, and the id has to come in as a build setting:
 #
 #   FLUTTER_XCODE_PRODUCT_BUNDLE_IDENTIFIER=com.tannerhathaway.app.demo \
-#     flutter run -d <ios device> --dart-define=PACC_DEMO=true
+#     flutter run -d <ios device> --dart-define=RAVEN_DEMO=true
 #
 # (the flutter tool passes any FLUTTER_XCODE_* variable to xcodebuild as a
 # build setting, including when it asks Xcode which id to launch).
@@ -38,7 +38,7 @@ set -eu
 
 REAL_NAME="Raven Budgeting"
 DEMO_NAME="Raven Demo"
-PACC_DEMO_ENCODED="UEFDQ19ERU1PPXRydWU="   # base64 of PACC_DEMO=true
+RAVEN_DEMO_ENCODED="UkFWRU5fREVNTz10cnVl"   # base64 of RAVEN_DEMO=true
 
 plist="${TARGET_BUILD_DIR}/${INFOPLIST_PATH}"
 configured="${PRODUCT_BUNDLE_IDENTIFIER}"
@@ -47,7 +47,7 @@ demo=0
 old_ifs=$IFS
 IFS=,
 for define in ${DART_DEFINES:-}; do
-  if [ "$define" = "$PACC_DEMO_ENCODED" ]; then demo=1; fi
+  if [ "$define" = "$RAVEN_DEMO_ENCODED" ]; then demo=1; fi
 done
 IFS=$old_ifs
 
@@ -57,7 +57,7 @@ if [ $demo -eq 1 ]; then
 else
   case "$configured" in
     *.demo)
-      echo "error: $configured is the demo's bundle id, but this build was not given --dart-define=PACC_DEMO=true." >&2
+      echo "error: $configured is the demo's bundle id, but this build was not given --dart-define=RAVEN_DEMO=true." >&2
       echo "error: it would be the real app to Dart and the demo to the system. Unset FLUTTER_XCODE_PRODUCT_BUNDLE_IDENTIFIER, or pass the flag." >&2
       exit 1
       ;;
@@ -67,9 +67,9 @@ else
 fi
 
 if [ "$id" != "$configured" ] && [ "${PLATFORM_NAME:-}" != "macosx" ]; then
-  echo "error: this is a PACC_DEMO build, but Xcode is building it as $configured, the real app's id." >&2
+  echo "error: this is a RAVEN_DEMO build, but Xcode is building it as $configured, the real app's id." >&2
   echo "error: it would be signed, installed and launched as the real app, and open the real app's data. Build it with" >&2
-  echo "error:   FLUTTER_XCODE_PRODUCT_BUNDLE_IDENTIFIER=$id flutter ... --dart-define=PACC_DEMO=true" >&2
+  echo "error:   FLUTTER_XCODE_PRODUCT_BUNDLE_IDENTIFIER=$id flutter ... --dart-define=RAVEN_DEMO=true" >&2
   exit 1
 fi
 

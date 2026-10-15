@@ -26,7 +26,7 @@ void main() {
     // A temporary directory, never the real one. `openDatabase` creates the
     // file if it is absent, so pointing a test at the default path would
     // migrate and seed the user's own database.
-    dataDir = Directory.systemTemp.createTempSync('pacc_bridge_test');
+    dataDir = Directory.systemTemp.createTempSync('raven_bridge_test');
   });
 
   tearDownAll(() {
@@ -36,7 +36,7 @@ void main() {
   test('opens a database at the directory it is given', () async {
     final path = await openDatabase(appDataDir: dataDir.path, demo: false);
 
-    expect(path, '${dataDir.path}/pacc.db');
+    expect(path, '${dataDir.path}/raven.db');
     expect(File(path).existsSync(), isTrue);
   });
 

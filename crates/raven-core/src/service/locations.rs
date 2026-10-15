@@ -36,7 +36,7 @@ use crate::repo::{locations, tax_areas};
 /// # It runs once, not every launch
 ///
 /// This is a conversion, not a policy, and the difference matters. Somebody who
-/// types `pacc location --name Provo --rate 7.6` has corrected a published
+/// types `raven location --name Provo --rate 7.6` has corrected a published
 /// figure, and [`locations::set_rate`] records that by clearing the link. A
 /// version of this that ran on every launch would find an unlinked Provo,
 /// helpfully re-link it, and undo the correction — every launch, forever, with

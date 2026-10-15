@@ -66,5 +66,9 @@ wasm-bindgen-futures = "0.4"
 # not a reason to depend on that staying true.
 chrono = { workspace = true, features = ["wasmbind"] }
 
+[dev-dependencies]
+# The database-path tests move real files around a directory of their own.
+tempfile.workspace = true
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }

@@ -23,7 +23,7 @@
 //! reported, "no violations" is indistinguishable from "no checks".
 //!
 //! [`check_all`] is cheap enough (a handful of grouped scans) to run at every
-//! debug save, at integration-test teardown, and from `pacc doctor`.
+//! debug save, at integration-test teardown, and from `raven doctor`.
 
 use rusqlite::Row;
 
@@ -245,7 +245,7 @@ fn check_split_sums(db: &Db, out: &mut Vec<InvariantViolation>) -> Result<()> {
     // Archived transactions are skipped here and in the other txn-level
     // aggregate checks: an archived row is excluded from every report, so its
     // arithmetic no longer affects any number the user sees, and auditing it
-    // would turn ordinary deletes into permanent `pacc doctor` noise.
+    // would turn ordinary deletes into permanent `raven doctor` noise.
     collect(
         db,
         "SELECT t.id, t.total_cents, COALESCE(SUM(s.amount_cents), 0) AS split_sum
@@ -326,7 +326,7 @@ fn check_txns_without_splits(db: &Db, out: &mut Vec<InvariantViolation>) -> Resu
     //
     // Archived transactions are excluded. Soft-deleting a transaction cascades
     // nothing, so an archived row legitimately keeps or loses its splits;
-    // reporting it here would make `pacc doctor` accumulate permanent noise
+    // reporting it here would make `raven doctor` accumulate permanent noise
     // from ordinary deletes.
     collect(
         db,
@@ -491,7 +491,7 @@ mod tests {
     #[test]
     fn an_archived_transaction_without_splits_is_not_reported() {
         // Soft-deleting a transaction is an ordinary user action. If it kept
-        // showing up here, `pacc doctor` would accumulate permanent noise and
+        // showing up here, `raven doctor` would accumulate permanent noise and
         // "0 invariant violations" would stop meaning anything.
         let db = db_with_one_receipt();
         db.conn()

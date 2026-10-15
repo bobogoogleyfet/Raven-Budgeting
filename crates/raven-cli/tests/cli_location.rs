@@ -1,4 +1,4 @@
-//! Black-box tests for `pacc location`.
+//! Black-box tests for `raven location`.
 //!
 //! The command exists to close a loop the app could otherwise only complain
 //! about: the seeded `Home` location carries a 0% rate, so a receipt entered
@@ -22,7 +22,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Fixture {
         let dir = tempfile::tempdir().expect("tempdir");
-        let db = dir.path().join("pacc.db");
+        let db = dir.path().join("raven.db");
         let f = Fixture { _dir: dir, db };
         assert!(f.run(&["init"]).0, "init must succeed");
         f
@@ -31,9 +31,9 @@ impl Fixture {
     /// Returns (success, stdout + stderr). Which stream a diagnostic lands on
     /// is a formatting choice; the user reads both.
     fn run(&self, args: &[&str]) -> (bool, String) {
-        let mut cmd = Command::cargo_bin("pacc").expect("the pacc binary must build");
+        let mut cmd = Command::cargo_bin("raven").expect("the raven binary must build");
         cmd.arg("--db").arg(&self.db);
-        let out = cmd.args(args).output().expect("run pacc");
+        let out = cmd.args(args).output().expect("run raven");
         (
             out.status.success(),
             format!(
@@ -152,7 +152,7 @@ fn a_rate_without_a_name_is_refused_rather_than_silently_ignored() {
 /// Closing the pipe early must not look like a failure.
 ///
 /// Rust ignores `SIGPIPE`, so a write to a closed pipe returns `EPIPE` and
-/// `println!` unwraps it into a panic — `pacc report | head` printed its first
+/// `println!` unwraps it into a panic — `raven report | head` printed its first
 /// lines and then died with exit code 101, which a shell script reads as the
 /// report having failed. Piping into `head`, `grep -m1`, or quitting `less`
 /// early is ordinary use of a reporting tool, so it must exit cleanly.
@@ -161,7 +161,7 @@ fn closing_the_pipe_early_is_not_an_error() {
     use std::process::{Command as Proc, Stdio};
 
     let f = Fixture::new();
-    let bin = assert_cmd::cargo::cargo_bin("pacc");
+    let bin = assert_cmd::cargo::cargo_bin("raven");
 
     let mut child = Proc::new(&bin)
         .arg("--db")
@@ -169,13 +169,13 @@ fn closing_the_pipe_early_is_not_an_error() {
         .arg("categories")
         .stdout(Stdio::piped())
         .spawn()
-        .expect("spawn pacc");
+        .expect("spawn raven");
 
-    // Drop the read end without reading it. The next write `pacc` attempts
+    // Drop the read end without reading it. The next write `raven` attempts
     // gets EPIPE, which is exactly what `head` does after its last line.
     drop(child.stdout.take());
 
-    let status = child.wait().expect("wait for pacc");
+    let status = child.wait().expect("wait for raven");
     assert_ne!(
         status.code(),
         Some(101),

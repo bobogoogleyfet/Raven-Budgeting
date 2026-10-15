@@ -31,8 +31,8 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_BUILD=${FLUTT
 # rather than the name itself, because the name has a space in it and is also
 # read by the resource compiler, and a quoted string is one more thing to get
 # through two command lines intact.
-if(PACC_DEMO)
-  target_compile_definitions(${BINARY_NAME} PRIVATE "PACC_DEMO")
+if(RAVEN_DEMO)
+  target_compile_definitions(${BINARY_NAME} PRIVATE "RAVEN_DEMO")
 endif()
 
 # Disable Windows macros that collide with C++ standard library functions.

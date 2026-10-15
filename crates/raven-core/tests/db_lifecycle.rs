@@ -183,7 +183,7 @@ fn backing_up_over_an_existing_file_fails_rather_than_clobbering_it() {
 
 #[test]
 fn a_reader_is_not_blocked_by_an_open_write_transaction_under_wal() {
-    // This is what WAL buys: the CLI can run `pacc doctor` while the GUI holds
+    // This is what WAL buys: the CLI can run `raven doctor` while the GUI holds
     // a write open. Under the default rollback journal the reader would get
     // SQLITE_BUSY.
     let dir = tempfile::tempdir().expect("tempdir");

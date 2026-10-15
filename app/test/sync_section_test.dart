@@ -132,7 +132,7 @@ Future<Calls> pump(
             },
             // A test has no platform directory and must not go looking for
             // one; the suggestion is only ever a starting point anyway.
-            defaultDirectory: () async => '/tmp/pacc',
+            defaultDirectory: () async => '/tmp/raven',
             browser: browser,
             download: (name, bytes) async {
               calls.log.add('download');
@@ -155,7 +155,7 @@ Future<Calls> pump(
 Future<void> exportTo(
   WidgetTester tester, {
   String phrase = 'seven rusty kettles',
-  String path = '/tmp/pacc/out.paccsync',
+  String path = '/tmp/raven/out.paccsync',
 }) async {
   await tester.enterText(find.byKey(const Key('export-phrase')), phrase);
   await tester.enterText(find.byKey(const Key('export-path')), path);
@@ -166,7 +166,7 @@ Future<void> exportTo(
 Future<void> importFrom(
   WidgetTester tester, {
   String phrase = 'seven rusty kettles',
-  String path = '/tmp/pacc/in.paccsync',
+  String path = '/tmp/raven/in.paccsync',
 }) async {
   await tester.enterText(find.byKey(const Key('import-phrase')), phrase);
   await tester.enterText(find.byKey(const Key('import-path')), path);
@@ -206,11 +206,11 @@ void main() {
   testWidgets('export reports where it wrote, and how much', (tester) async {
     final calls = await pump(tester);
 
-    await exportTo(tester, path: '/tmp/pacc/laptop.paccsync');
+    await exportTo(tester, path: '/tmp/raven/laptop.paccsync');
 
-    expect(calls.written, ['/tmp/pacc/laptop.paccsync']);
+    expect(calls.written, ['/tmp/raven/laptop.paccsync']);
     expect(
-      find.textContaining('Wrote /tmp/pacc/laptop.paccsync (2.0 kB)'),
+      find.textContaining('Wrote /tmp/raven/laptop.paccsync (2.0 kB)'),
       findsOneWidget,
     );
     // Naming the peer matters: the file only carries what *that* device has
@@ -258,13 +258,13 @@ void main() {
       (tester) async {
     await pump(tester, markError: 'the database is locked');
 
-    await exportTo(tester, path: '/tmp/pacc/laptop.paccsync');
+    await exportTo(tester, path: '/tmp/raven/laptop.paccsync');
 
     // The bytes are on disk either way, which is the part that matters; the
     // cost of the rest is one re-send, and saying nothing would look like a
     // clean export whose next file mysteriously repeats itself.
     expect(
-      find.textContaining('Wrote /tmp/pacc/laptop.paccsync'),
+      find.textContaining('Wrote /tmp/raven/laptop.paccsync'),
       findsOneWidget,
     );
     expect(
@@ -279,7 +279,7 @@ void main() {
 
     await tester.enterText(
       find.byKey(const Key('export-path')),
-      '/tmp/pacc/out.paccsync',
+      '/tmp/raven/out.paccsync',
     );
     await tester.tap(find.widgetWithText(FilledButton, 'Export'));
     await tester.pumpAndSettle();
@@ -308,7 +308,7 @@ void main() {
       importResult: applied(taken: 12, ignored: 3, conflicts: 2),
     );
 
-    await importFrom(tester, path: '/tmp/pacc/phone.paccsync');
+    await importFrom(tester, path: '/tmp/raven/phone.paccsync');
 
     expect(find.text('Applied 12'), findsOneWidget);
     expect(find.text('Ignored 3'), findsOneWidget);
@@ -319,7 +319,7 @@ void main() {
       find.textContaining('does not mean that version was wrong'),
       findsOneWidget,
     );
-    expect(find.textContaining('Read /tmp/pacc/phone.paccsync'), findsOneWidget);
+    expect(find.textContaining('Read /tmp/raven/phone.paccsync'), findsOneWidget);
   });
 
   testWidgets('deferred changes are listed in full, never as a count',
@@ -442,7 +442,7 @@ void main() {
       // good; not marking it costs one re-send.
       expect(calls.log, ['export', 'download']);
       expect(calls.downloaded.single, endsWith('.paccsync'));
-      expect(find.textContaining('Downloaded pacc-'), findsOneWidget);
+      expect(find.textContaining('Downloaded raven-'), findsOneWidget);
       expect(find.textContaining('for phone-7f2c'), findsOneWidget);
 
       await tester.tap(find.widgetWithText(OutlinedButton, 'Mark as sent'));
@@ -529,7 +529,7 @@ void main() {
       await tester.enterText(
           find.byKey(const Key('export-phrase')), 'seven rusty kettles');
       await tester.enterText(
-          find.byKey(const Key('export-path')), '/tmp/pacc/whole.paccsync');
+          find.byKey(const Key('export-path')), '/tmp/raven/whole.paccsync');
       await tester.tap(find.byKey(const Key('export-whole')));
       await tester.pumpAndSettle();
 
@@ -537,7 +537,7 @@ void main() {
       // there is no peer to record it against, and recording it against the
       // phone would stop the phone being sent any of it.
       expect(calls.log, ['whole', 'write']);
-      expect(calls.written, ['/tmp/pacc/whole.paccsync']);
+      expect(calls.written, ['/tmp/raven/whole.paccsync']);
       expect(
         find.textContaining('a copy of everything on this device'),
         findsOneWidget,
@@ -567,7 +567,7 @@ void main() {
       // Beside the ordinary exchange files in a downloads folder, the name is
       // the only thing that says which one a new device can join from.
       expect(calls.log, ['whole', 'download']);
-      expect(calls.downloaded.single, startsWith('pacc-new-device-'));
+      expect(calls.downloaded.single, startsWith('raven-new-device-'));
       expect(find.widgetWithText(OutlinedButton, 'Mark as sent'), findsNothing);
     });
   });
@@ -588,7 +588,7 @@ void main() {
           find.byKey(const Key('join-phrase')), 'seven rusty kettles');
       if (path) {
         await tester.enterText(
-            find.byKey(const Key('join-path')), '/tmp/pacc/whole.paccsync');
+            find.byKey(const Key('join-path')), '/tmp/raven/whole.paccsync');
       }
     }
 
@@ -649,15 +649,15 @@ void main() {
       await tester.tap(find.byKey(const Key('join-button')));
       await tester.pumpAndSettle();
 
-      expect(calls.log, ['read /tmp/pacc/whole.paccsync']);
+      expect(calls.log, ['read /tmp/raven/whole.paccsync']);
       expect(find.text('Join with this file?'), findsOneWidget);
-      expect(find.textContaining('/tmp/pacc/whole.paccsync'), findsWidgets);
+      expect(find.textContaining('/tmp/raven/whole.paccsync'), findsWidgets);
 
       await confirm(tester);
 
-      expect(calls.log, ['read /tmp/pacc/whole.paccsync', 'join']);
+      expect(calls.log, ['read /tmp/raven/whole.paccsync', 'join']);
       expect(calls.joined.single, [1, 2, 3]);
-      expect(find.textContaining('Joined from /tmp/pacc/whole.paccsync'),
+      expect(find.textContaining('Joined from /tmp/raven/whole.paccsync'),
           findsOneWidget);
       expect(find.text('Applied 116'), findsOneWidget);
       // Paired now: nothing left to join with, the outcome still on screen,
@@ -676,7 +676,7 @@ void main() {
       await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
       await tester.pumpAndSettle();
 
-      expect(calls.log, ['read /tmp/pacc/whole.paccsync']);
+      expect(calls.log, ['read /tmp/raven/whole.paccsync']);
       expect(calls.standingRechecks, 0);
     });
 
@@ -727,7 +727,7 @@ void main() {
         browser: true,
         peers: const [],
         picked: PickedFile(
-          name: 'pacc-new-device-20260918-1200.paccsync',
+          name: 'raven-new-device-20260918-1200.paccsync',
           bytes: Uint8List.fromList(const [4, 5, 6]),
         ),
       );
@@ -739,7 +739,7 @@ void main() {
 
       expect(calls.log, ['pick']);
       expect(
-        find.textContaining('pacc-new-device-20260918-1200.paccsync'),
+        find.textContaining('raven-new-device-20260918-1200.paccsync'),
         findsWidgets,
       );
       await confirm(tester);

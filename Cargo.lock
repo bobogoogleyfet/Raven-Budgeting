@@ -26,6 +26,7 @@ dependencies = [
  "raven-core",
  "sqlite-wasm-rs",
  "sqlite-wasm-vfs",
+ "tempfile",
  "ureq",
  "wasm-bindgen",
  "wasm-bindgen-futures",

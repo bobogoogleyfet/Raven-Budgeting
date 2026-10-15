@@ -11,7 +11,7 @@ typedef Filer = Future<void> Function(int id, int categoryId);
 
 /// The needs-categorizing queue.
 ///
-/// `pacc quick-add 42.18` records a total in the checkout line and files it
+/// `raven quick-add 42.18` records a total in the checkout line and files it
 /// under Uncategorized so the decision can happen later. This is later. The
 /// amounts are already on disk and are not re-entered here — only which
 /// envelope they came out of, which is why each row needs one picker and

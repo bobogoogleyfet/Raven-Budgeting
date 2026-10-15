@@ -20,7 +20,7 @@ Future<void> askToKeepStorage() async {}
 /// Where the database lives, when only the platform can say.
 ///
 /// Desktop resolves the path in Rust, from the same environment variables the
-/// CLI reads, so the app and `pacc` share one database — hence null.
+/// CLI reads, so the app and `raven` share one database — hence null.
 ///
 /// Mobile cannot: there is no shared location to share *with*, and the
 /// per-app directory is the platform's answer — obtainable only through the
@@ -45,7 +45,7 @@ Future<String> documentsDirectory() async =>
 
 /// Write a bundle that did not exist a moment ago.
 ///
-/// Refuses to overwrite, exactly as `pacc sync export` does: a file you cannot
+/// Refuses to overwrite, exactly as `raven sync export` does: a file you cannot
 /// get back is data until its owner says otherwise, and the one thing a stale
 /// sync file looks like is a fresh one. `dart:io` has no exclusive-create
 /// mode, so the check is a courtesy rather than a lock — two exports racing

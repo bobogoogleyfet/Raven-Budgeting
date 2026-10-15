@@ -31,7 +31,7 @@ typedef ExpenseTotalsLoader = Future<TxnTotals> Function(TxnQuery query);
 typedef FilterValuesLoader = Future<FilterValues> Function();
 typedef ExpenseDeleter = Future<void> Function(int id);
 
-/// The expense list. Everything entered here or with `pacc add`.
+/// The expense list. Everything entered here or with `raven add`.
 ///
 /// # One month at a time
 ///

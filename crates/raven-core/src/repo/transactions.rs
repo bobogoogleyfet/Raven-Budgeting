@@ -1135,7 +1135,7 @@ pub fn spend_by_category_month(
 /// **Three queries total, whatever the row count**: one for the transactions,
 /// one for all of their splits, one for all of those splits' line items,
 /// joined in memory. The obvious alternative — a query per transaction — makes
-/// `pacc list` over a year of receipts issue a thousand round trips and fall
+/// `raven list` over a year of receipts issue a thousand round trips and fall
 /// off a cliff exactly when the data becomes worth looking at.
 fn hydrate(db: &Db, txns: &mut [Txn]) -> Result<()> {
     if txns.is_empty() {
@@ -1649,7 +1649,7 @@ mod tests {
     fn many_transactions_load_their_children_in_one_pass() {
         // `hydrate` fetches every split and every line item of the whole page
         // in one query each, then joins in memory — the N+1 alternative makes
-        // `pacc list` over a year of receipts issue a thousand round trips.
+        // `raven list` over a year of receipts issue a thousand round trips.
         // What is asserted here is that the in-memory join lands each child on
         // the right parent, which is the part a bulk fetch can get wrong.
         let db = seeded();

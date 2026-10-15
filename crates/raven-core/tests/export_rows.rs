@@ -302,7 +302,7 @@ fn rows_come_back_oldest_first_even_though_the_repository_lists_newest_first() {
     );
 
     // Within a transaction, the rows follow the split's own sort_order — the
-    // order the user arranged them in, which is what `pacc show` displays.
+    // order the user arranged them in, which is what `raven show` displays.
     let within: Vec<&str> = of_txn(&exported, also_august)
         .iter()
         .map(|r| r.category.as_str())

@@ -1,4 +1,4 @@
-//! Black-box tests for `pacc export`.
+//! Black-box tests for `raven export`.
 //!
 //! Everything about the *content* of an export is tested in `raven-core`.
 //! What only the binary can be asked is whether the command wires up at all:
@@ -7,7 +7,7 @@
 //! rather than being parsed and dropped.
 //!
 //! The output is inspected as bytes rather than through the core library on
-//! purpose. `pacc export` exists so that a file can be handed to something
+//! purpose. `raven export` exists so that a file can be handed to something
 //! else, and "does the file on disk start with the zip magic" is exactly the
 //! question the next program will ask.
 
@@ -33,7 +33,7 @@ impl Run {
     fn expect_ok(self, what: &str) -> String {
         assert!(
             self.ok,
-            "`pacc {what}` must succeed; output was:\n{}",
+            "`raven {what}` must succeed; output was:\n{}",
             self.text
         );
         self.text
@@ -43,7 +43,7 @@ impl Run {
     fn expect_failure(self, what: &str) -> String {
         assert!(
             !self.ok,
-            "`pacc {what}` must exit non-zero; output was:\n{}",
+            "`raven {what}` must exit non-zero; output was:\n{}",
             self.text
         );
         self.text
@@ -60,16 +60,16 @@ struct Fixture {
 impl Fixture {
     fn new() -> Fixture {
         let dir = tempfile::tempdir().expect("tempdir");
-        let db = dir.path().join("pacc.db");
+        let db = dir.path().join("raven.db");
         let f = Fixture { dir, db };
         f.run(&["init"]).expect_ok("init");
         f
     }
 
     fn run(&self, args: &[&str]) -> Run {
-        let mut cmd = Command::cargo_bin("pacc").expect("the pacc binary must build");
+        let mut cmd = Command::cargo_bin("raven").expect("the raven binary must build");
         cmd.arg("--db").arg(&self.db);
-        let out = cmd.args(args).output().expect("run pacc");
+        let out = cmd.args(args).output().expect("run raven");
         Run {
             ok: out.status.success(),
             text: format!(
@@ -132,7 +132,7 @@ impl Fixture {
 #[track_caller]
 fn bytes_at(path: &Path) -> Vec<u8> {
     std::fs::read(path)
-        .unwrap_or_else(|e| panic!("`pacc export` must write {}: {e}", path.display()))
+        .unwrap_or_else(|e| panic!("`raven export` must write {}: {e}", path.display()))
 }
 
 /// Data records in a CSV export, header excluded.
@@ -145,7 +145,7 @@ fn csv_row_count(path: &Path) -> usize {
     let raw = bytes_at(path);
     assert!(
         raw.starts_with(BOM),
-        "a CSV written by `pacc export` must carry the UTF-8 BOM; {} starts {:?}",
+        "a CSV written by `raven export` must carry the UTF-8 BOM; {} starts {:?}",
         path.display(),
         &raw[..raw.len().min(8)]
     );
@@ -383,7 +383,7 @@ fn a_year_filter_narrows_the_export() {
 fn an_explicit_date_range_narrows_the_export() {
     // Note the flag name. The contract for this milestone called the upper
     // bound `--to`, but `--to` is already the destination *file* (as it is for
-    // `pacc backup`), and clap cannot carry the same long flag twice. The
+    // `raven backup`), and clap cannot carry the same long flag twice. The
     // upper bound is `--to-date`, aliased `--until`; this test pins that down
     // so the resolution is a decision rather than an accident.
     let f = Fixture::new().with_receipts();
@@ -427,7 +427,7 @@ fn an_archived_receipt_is_exported_only_when_all_is_asked_for() {
     ])
     .expect_ok("add the one to archive");
 
-    // Archived through the library, because `pacc` has no archive subcommand
+    // Archived through the library, because `raven` has no archive subcommand
     // yet — the property under test is the export's, not the CLI's.
     {
         use raven_core::repo::transactions::{self, TxnFilter};

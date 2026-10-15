@@ -1,22 +1,22 @@
-//! Black-box tests for `pacc sync`.
+//! Black-box tests for `raven sync`.
 //!
-//! Two database files, two `pacc` processes, and a file passed between them —
+//! Two database files, two `raven` processes, and a file passed between them —
 //! which is the whole of the sync design: there is no server, and the
 //! transport is deliberately something this program cannot see the far end
 //! of. Everything below therefore goes through the binary, and every claim
-//! about what *arrived* is checked with a second `pacc` command rather than by
+//! about what *arrived* is checked with a second `raven` command rather than by
 //! reading the database, because "the row is in the file" and "the app shows
 //! it" are different statements and only the second one is the promise.
 //!
 //! # The second device starts empty
 //!
 //! Pairing hands the joining device the other one's data. Two databases that
-//! each ran `pacc init` have each seeded their own chart of accounts — the
+//! each ran `raven init` have each seeded their own chart of accounts — the
 //! same names under different uuids — so merging them is not a merge at all,
 //! and the schema's unique indexes refuse it. One of the tests below asserts
 //! that refusal explains itself.
 //!
-//! There is no `pacc` command that creates the empty database a joining device
+//! There is no `raven` command that creates the empty database a joining device
 //! needs: `init` always seeds. So [`Pair::new`] makes it with `Db::open`,
 //! which migrates the file and mints its device name and does nothing else.
 //! That is a gap in the CLI rather than a liberty taken by the test.
@@ -31,7 +31,7 @@ use tempfile::TempDir;
 /// here to be typed identically twice.
 const PHRASE: &str = "correct horse battery staple";
 
-/// The outcome of one `pacc` invocation.
+/// The outcome of one `raven` invocation.
 struct Run {
     ok: bool,
     /// stdout and stderr together: which stream a diagnostic lands on is a
@@ -44,7 +44,7 @@ impl Run {
     fn expect_ok(self, what: &str) -> String {
         assert!(
             self.ok,
-            "`pacc {what}` must succeed; output was:\n{}",
+            "`raven {what}` must succeed; output was:\n{}",
             self.text
         );
         self.text
@@ -53,20 +53,20 @@ impl Run {
     /// A non-zero exit *for the reason the test is about*.
     ///
     /// Without the second half, every refusal test here would also pass
-    /// against a `pacc` with no `sync` subcommand at all: clap exits non-zero
+    /// against a `raven` with no `sync` subcommand at all: clap exits non-zero
     /// for an unknown subcommand too, and "the command does not exist" is not
     /// the rejection any of these tests is asserting.
     #[track_caller]
     fn expect_failure(self, what: &str) -> String {
         assert!(
             !self.ok,
-            "`pacc {what}` must exit non-zero; output was:\n{}",
+            "`raven {what}` must exit non-zero; output was:\n{}",
             self.text
         );
         let lower = self.text.to_lowercase();
         assert!(
             !lower.contains("unrecognized subcommand") && !lower.contains("unknown subcommand"),
-            "`pacc {what}` must fail on its arguments, not because the command \
+            "`raven {what}` must fail on its arguments, not because the command \
              is missing; output was:\n{}",
             self.text
         );
@@ -80,33 +80,33 @@ struct Device {
 }
 
 impl Device {
-    /// Run `pacc` with no pairing phrase in the environment.
+    /// Run `raven` with no pairing phrase in the environment.
     ///
     /// `env_remove` is not tidiness: the phrase tests below assert what
-    /// happens when none is supplied, and a `PACC_SYNC_PHRASE` set in whatever
+    /// happens when none is supplied, and a `RAVEN_SYNC_PHRASE` set in whatever
     /// shell runs `cargo test` would quietly make them pass for the wrong
     /// reason.
     fn run(&self, args: &[&str]) -> Run {
         self.invoke(args, None)
     }
 
-    /// Run `pacc` with the phrase in the environment, which is how the docs
+    /// Run `raven` with the phrase in the environment, which is how the docs
     /// tell a person to supply it.
     fn run_sealed(&self, args: &[&str]) -> Run {
         self.invoke(args, Some(PHRASE))
     }
 
     fn invoke(&self, args: &[&str], phrase: Option<&str>) -> Run {
-        let mut cmd = Command::cargo_bin("pacc").expect("the pacc binary must build");
+        let mut cmd = Command::cargo_bin("raven").expect("the raven binary must build");
         cmd.arg("--db").arg(&self.db);
         match phrase {
-            Some(phrase) => cmd.env("PACC_SYNC_PHRASE", phrase),
-            None => cmd.env_remove("PACC_SYNC_PHRASE"),
+            Some(phrase) => cmd.env("RAVEN_SYNC_PHRASE", phrase),
+            None => cmd.env_remove("RAVEN_SYNC_PHRASE"),
         };
         // `output()` blocks until the process exits, so a `sync` command that
         // ever decided to prompt for a phrase would hang this suite rather
         // than fail it. That is the reason the CLI refuses to prompt at all.
-        let out = cmd.args(args).output().expect("run pacc");
+        let out = cmd.args(args).output().expect("run raven");
         Run {
             ok: out.status.success(),
             text: format!(
@@ -117,12 +117,12 @@ impl Device {
         }
     }
 
-    /// This database's device name, as `pacc sync id` prints it.
+    /// This database's device name, as `raven sync id` prints it.
     fn device_id(&self) -> String {
         let text = self.run(&["sync", "id"]).expect_ok("sync id");
         let first = text.lines().next().unwrap_or_default();
         let (label, id) = first.split_once(char::is_whitespace).unwrap_or_default();
-        assert_eq!(label, "device", "`pacc sync id` names the device first");
+        assert_eq!(label, "device", "`raven sync id` names the device first");
         id.trim().to_string()
     }
 }
@@ -142,7 +142,7 @@ impl Pair {
         };
         laptop.run(&["init"]).expect_ok("init");
 
-        // Migrated, named, and empty — see the module docs. `pacc init` would
+        // Migrated, named, and empty — see the module docs. `raven init` would
         // seed a second chart of accounts, which is the one thing a joining
         // device must not do.
         let phone_db = dir.path().join("phone.db");
@@ -161,7 +161,7 @@ impl Pair {
     }
 }
 
-/// The number `pacc sync import` reported under one of its labels.
+/// The number `raven sync import` reported under one of its labels.
 #[track_caller]
 fn reported(text: &str, label: &str) -> usize {
     let line = text
@@ -305,7 +305,7 @@ fn a_missing_phrase_names_both_ways_to_supply_one() {
         .expect_failure("sync export (no phrase)");
 
     assert!(
-        text.contains("--phrase") && text.contains("PACC_SYNC_PHRASE"),
+        text.contains("--phrase") && text.contains("RAVEN_SYNC_PHRASE"),
         "both ways of supplying a phrase should be named:\n{text}"
     );
     assert!(
@@ -371,7 +371,7 @@ fn the_same_file_imported_twice_changes_nothing_the_second_time() {
 #[test]
 fn exporting_refuses_to_overwrite_a_file_that_is_already_there() {
     // The file may be one the other device has not read yet, and it is the
-    // only copy. `pacc backup` takes the same line for the same reason.
+    // only copy. `raven backup` takes the same line for the same reason.
     let pair = Pair::new();
     let bundle = pair.file("laptop-1");
     let peer = pair.phone.device_id();
@@ -546,7 +546,7 @@ fn status_shows_where_each_device_has_got_to() {
 fn the_first_bundle_of_a_pairing_says_so_and_invents_no_peer() {
     // Exporting before either device has heard of the other is how a pairing
     // starts. There is nobody to mark the bundle as delivered to, and making
-    // one up would leave a device in `pacc sync status` that does not exist —
+    // one up would leave a device in `raven sync status` that does not exist —
     // and would then be the "only peer" that a later `--peer`-less export
     // silently addressed.
     let pair = Pair::new();
@@ -644,7 +644,7 @@ fn both_devices_editing_the_same_thing_is_reported_and_the_loser_is_kept() {
 
 #[test]
 fn two_separately_seeded_databases_are_told_why_they_cannot_merge() {
-    // The mistake anybody would make first: run `pacc init` on both devices.
+    // The mistake anybody would make first: run `raven init` on both devices.
     // Each seeds its own chart of accounts, so the names collide while the
     // uuids do not, and the schema refuses. The raw SQLite text describes the
     // symptom; the CLI has to describe the cause.

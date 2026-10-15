@@ -98,7 +98,7 @@ pub fn find_by_name(db: &Db, name: &str) -> Result<Option<TaxArea>> {
 /// before the rate table existed carries that suffix. They are the same place.
 ///
 /// Matching exactly instead is not a smaller feature, it is a wrong answer that
-/// looks like a working one: `pacc location --name "Highland, UT"` found no
+/// looks like a working one: `raven location --name "Highland, UT"` found no
 /// jurisdiction, so it created the location at 0% and every receipt filed
 /// against it recorded no tax at all.
 #[must_use]

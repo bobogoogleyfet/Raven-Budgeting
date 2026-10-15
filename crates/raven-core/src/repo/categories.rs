@@ -258,7 +258,7 @@ pub fn resolve(db: &Db, needle: &str) -> Result<Category> {
     match prefix.as_slice() {
         [one] => Ok((*one).clone()),
         [] => Err(CoreError::NotFound(format!(
-            "no category matching `{q}` (try `pacc categories` for the list)"
+            "no category matching `{q}` (try `raven categories` for the list)"
         ))),
         many => Err(ambiguous(q, many)),
     }
@@ -275,7 +275,7 @@ pub fn uncategorized(db: &Db) -> Result<Category> {
         .map_err(|e| {
             not_found(
                 e,
-                "the Uncategorized system category (run `pacc init` to reinstall the defaults)",
+                "the Uncategorized system category (run `raven init` to reinstall the defaults)",
             )
         })
 }

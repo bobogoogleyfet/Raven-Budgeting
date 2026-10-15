@@ -28,8 +28,8 @@ named with its rate typed in.
 Rates change on the first day of each quarter. The app checks once the quarter
 turns and downloads the new file if it can reach the network; being offline is
 normal rather than an error, and the setup screen names the quarter on screen so
-a table that stopped updating is visible. `pacc rates` shows the same thing, and
-`pacc rates --update` fetches on demand.
+a table that stopped updating is visible. `raven rates` shows the same thing, and
+`raven rates --update` fetches on demand.
 
 None of this rewrites history: every transaction records the rate used when it
 was entered, so a refresh changes what the *next* receipt is taxed at and never
@@ -41,7 +41,7 @@ what last March's was.
 
 ```
 crates/raven-core/   The product: domain, storage, export. No UI.
-crates/raven-cli/    `pacc` — headless CLI. Debug tool and boundary enforcer.
+crates/raven-cli/    `raven` — headless CLI. Debug tool and boundary enforcer.
 app/                 The Flutter app. `app/rust/` is its bridge to the core.
 ```
 
@@ -57,15 +57,24 @@ rustup), plus Flutter for the app.
 ```sh
 cargo test --workspace                 # core + CLI
 cargo run -p raven-cli -- --help
-cargo install --path crates/raven-cli  # installs `pacc`
+cargo install --path crates/raven-cli  # installs `raven`
 ```
 
 ### The Flutter app
 
 The frontend, and the one that goes to Android and iOS. It reads the same
-`pacc.db` layout the CLI does, so `pacc doctor`, `pacc export` and `pacc backup`
+`raven.db` layout the CLI does, so `raven doctor`, `raven export` and `raven backup`
 all work against it — point `--db` at the app data directory.
 `docs/flutter-port.md` records how it got here and what is left.
+
+Releases from before the name Raven Budgeting kept the books in
+`personal-accounting/pacc.db` (and as `pacc.db` in a phone's app directory),
+and read `$PACC_DB`. The first time the CLI or the app looks for its default
+database and finds only the old one, it moves it, with its `-wal` and `-shm`,
+to `raven-budgeting/raven.db`; it never overwrites a file already there, and
+never moves anything for the demo or for a path given with `--db` or
+`$RAVEN_DB`. A `$PACC_DB` in a shell profile is no longer read — rename it to
+`$RAVEN_DB`. The web app keeps its database's old name inside the browser.
 
 Needs Flutter on `PATH` and `flutter_rust_bridge_codegen` from cargo. The
 generated Dart under `app/lib/src/rust/` is committed and never edited by
@@ -89,7 +98,7 @@ until `flutter test integration_test/` has run.
 
 `scripts/demo.sh` builds a throwaway database and opens the app on it — eight
 months of receipts, twenty-one budgets, a fund waiting to be set aside and an
-inbox with work in it. Every row goes in through `pacc`, so the figures on
+inbox with work in it. Every row goes in through `raven`, so the figures on
 screen are the real core's arithmetic and only the receipts are invented.
 
 ```sh
@@ -98,13 +107,13 @@ scripts/demo.sh --device android   # build, install, and push to a connected pho
 scripts/demo.sh --build-only       # just the database
 ```
 
-It writes to `$TMPDIR/pacc-demo-$(id -u)/pacc.db` — named for your user
+It writes to `$TMPDIR/raven-demo-$(id -u)/raven.db` — named for your user
 because `/tmp` is shared — never to the database the app normally opens, and
-rebuilds it from nothing every run. Set `PACC_DEMO_DIR` to put it elsewhere.
+rebuilds it from nothing every run. Set `RAVEN_DEMO_DIR` to put it elsewhere.
 
 The demo is its own app, **Raven Demo**, on every platform, so it can be open
 beside Raven Budgeting and never sees the real app's data. One flag does it:
-`--dart-define=PACC_DEMO=true`, which `demo.sh` passes. On Android the build
+`--dart-define=RAVEN_DEMO=true`, which `demo.sh` passes. On Android the build
 is `com.tannerhathaway.app.demo`, installed beside the real app rather than
 over it. On Linux it is GTK application `com.tannerhathaway.app.demo` in a
 window titled Raven Demo; on Windows the window and the file properties say
@@ -113,10 +122,10 @@ also needs the id as a build setting, which the build asks for rather than
 guess — `FLUTTER_XCODE_PRODUCT_BUNDLE_IDENTIFIER=com.tannerhathaway.app.demo`
 (see `app/tool/demo_bundle.sh`).
 
-On the desktop the demo keeps its data in `personal-accounting-demo` beside
-the real `personal-accounting` directory, and reads `$PACC_DEMO_DB` rather
-than `$PACC_DB` — which names the real books, so a demo that honoured it could
-open them. `demo.sh` sets `PACC_DEMO_DB` to the database it just built.
+On the desktop the demo keeps its data in `raven-budgeting-demo` beside
+the real `raven-budgeting` directory, and reads `$RAVEN_DEMO_DB` rather
+than `$RAVEN_DB` — which names the real books, so a demo that honoured it could
+open them. `demo.sh` sets `RAVEN_DEMO_DB` to the database it just built.
 
 The amounts wander so the screens do not read as generated, but they wander
 identically every time: a demo that shows different figures on each run

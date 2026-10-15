@@ -1320,7 +1320,7 @@ String formatBytes(int bytes) {
 String defaultFileName([DateTime? now]) {
   final when = now ?? DateTime.now();
   String two(int n) => n.toString().padLeft(2, '0');
-  return 'pacc-${when.year}${two(when.month)}${two(when.day)}'
+  return 'raven-${when.year}${two(when.month)}${two(when.day)}'
       '-${two(when.hour)}${two(when.minute)}.paccsync';
 }
 
@@ -1330,7 +1330,7 @@ String defaultFileName([DateTime? now]) {
 /// in a downloads folder and only one of them can be joined from; the new
 /// device's picker shows the name and nothing else.
 String newDeviceFileName([DateTime? now]) =>
-    defaultFileName(now).replaceFirst('pacc-', 'pacc-new-device-');
+    defaultFileName(now).replaceFirst('raven-', 'raven-new-device-');
 
 /// Keeping up with the other device over Wi-Fi, with nobody moving a file.
 ///
