@@ -460,6 +460,38 @@ pub async fn set_relay_sync(
     settings::set(&db, RELAY_ENABLED_KEY, if enabled { "1" } else { "0" }).map_err(to_message)
 }
 
+/// The relay key this device was given, if it was given one.
+///
+/// The key (`docs/relay.md`, "Claiming a mailbox takes the relay key") is
+/// what lets a device open a new mailbox on the owner's relay. Only the
+/// device that starts online sync is ever given it; a device that joins by
+/// phrase finds the mailbox already claimed and never needs it. It is stored
+/// for the reason the phrase is — a re-invite sent later has nobody present
+/// to type it — under a key of its own, which, like every `app_setting`,
+/// never travels to another device. Never shown again once typed.
+pub async fn relay_claim_key() -> Result<Option<String>, String> {
+    let db = db::locked()?;
+    let key = settings::get(&db, RELAY_CLAIM_KEY).map_err(to_message)?;
+    Ok(key.filter(|k| !k.is_empty()))
+}
+
+/// Remember the relay key, or forget it with `None`.
+///
+/// Trimmed, because it is pasted; an empty one is the same as none. The
+/// message on a refusal does not repeat it.
+pub async fn set_relay_claim_key(key: Option<String>) -> Result<(), String> {
+    let key = key.map(|k| k.trim().to_string()).unwrap_or_default();
+    if key.chars().any(char::is_control) || key.len() > 512 {
+        return Err(
+            "that does not look like a relay key — it is the CLAIM_KEY set on the relay \
+             when it was deployed"
+                .to_string(),
+        );
+    }
+    let db = db::locked()?;
+    settings::set(&db, RELAY_CLAIM_KEY, &key).map_err(to_message)
+}
+
 /// A relay URL as it is stored: trimmed, without a trailing slash, and —
 /// when the relay is being switched on — plainly an http(s) address.
 ///
@@ -495,6 +527,10 @@ const RELAY_ENABLED_KEY: &str = "sync.relay.enabled";
 
 /// The `app_setting` key holding the relay's base URL.
 const RELAY_URL_KEY: &str = "sync.relay.url";
+
+/// The `app_setting` key holding the relay key, on the device that claimed
+/// the mailbox. Empty, or absent, everywhere else.
+const RELAY_CLAIM_KEY: &str = "sync.relay.claim_key";
 
 /// One merge outcome, in the shape a screen can read.
 ///

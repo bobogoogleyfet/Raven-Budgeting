@@ -244,6 +244,25 @@ Future<void> setRelaySync({
   phrase: phrase,
 );
 
+/// The relay key this device was given, if it was given one.
+///
+/// The key (`docs/relay.md`, "Claiming a mailbox takes the relay key") is
+/// what lets a device open a new mailbox on the owner's relay. Only the
+/// device that starts online sync is ever given it; a device that joins by
+/// phrase finds the mailbox already claimed and never needs it. It is stored
+/// for the reason the phrase is — a re-invite sent later has nobody present
+/// to type it — under a key of its own, which, like every `app_setting`,
+/// never travels to another device. Never shown again once typed.
+Future<String?> relayClaimKey() =>
+    RustLib.instance.api.crateApiSyncRelayClaimKey();
+
+/// Remember the relay key, or forget it with `None`.
+///
+/// Trimmed, because it is pasted; an empty one is the same as none. The
+/// message on a refusal does not repeat it.
+Future<void> setRelayClaimKey({String? key}) =>
+    RustLib.instance.api.crateApiSyncSetRelayClaimKey(key: key);
+
 /// What importing a bundle did.
 ///
 /// The three counts are the headline; the two lists are the part that must not
