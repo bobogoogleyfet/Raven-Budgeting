@@ -1,7 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:app/src/api.dart';
-import 'package:app/src/screens/settings_screen.dart';
+import 'package:app/src/screens/settings/lan_sync_section.dart';
 import 'package:app/src/sync/discovery.dart';
 import 'package:app/src/sync/frames.dart';
 import 'package:app/src/sync/lan_sync.dart';
