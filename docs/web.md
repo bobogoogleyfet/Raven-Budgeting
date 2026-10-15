@@ -29,23 +29,13 @@ app needs exist only in a secure context, and a LAN address is not one.
 
 What is different in a browser:
 
-- **Sync is automatic through the relay**, when the build has one. Join with
-  the phrase the device with your records shows (Settings → *Online* →
-  *Start syncing online* there, *Join with a phrase* here) and from then on
-  the tab keeps up on its own: when it opens, when you come back to it, when
-  the relay says something has arrived, and a couple of seconds after each
-  change. There is no Wi-Fi sync: a page has no sockets.
-- **The sealed file still works**, relay or not. Export downloads it and
-  Import opens the browser's file picker. A page cannot tell a saved download
-  from a cancelled one, so an export is not counted as sent until you press
-  *Mark as sent*.
-- **Without a relay, a new browser starts by joining with a file.** On the desktop or phone
-  that has your records, Settings → Sync → *For a new device* writes a copy
-  of everything; in the browser, *Join with a file* takes that copy in place
-  of the starting categories it seeded. The ordinary export file will not do
-  for this — once a device is paired it holds only what changed since the
-  last exchange — and joining from it is refused before anything is replaced.
-  After joining, the two exchange files as usual.
+- **Sync is through the relay, as everywhere in the app**, when the build
+  has one. On the device with your records, Settings → *Sync* → *Set up sync*
+  shows six words, the sync code; in the browser, *Join with a sync code*
+  takes them. From then on the tab keeps up on its own: when it opens, when
+  you come back to it, when the relay says something has arrived, and a
+  couple of seconds after each change. A build without a relay has no sync,
+  and Settings says so.
 - **Rates come from a file you download.** The Tax Commission's server does
   not allow pages from other sites to read it, and the policy would not let
   the page ask. In Settings, *Import rate workbook…* installs the quarter's
@@ -63,8 +53,8 @@ has stored after seven days of use without a visit to it**, on macOS and iOS
 alike. Clearing browsing data deletes it in any browser, and a private window
 forgets it on closing. The app asks for persistent storage, which Chrome, Edge
 and Firefox may grant, but nothing overrides Safari's rule. Settings says so
-beside the sync section; treat the browser as one device of a pair, never the
-only copy.
+in one line in the Sync section; treat the browser as one device of a pair,
+never the only copy.
 
 ## Hosting: a GitHub organisation of its own
 

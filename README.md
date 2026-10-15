@@ -12,11 +12,13 @@ wrecking a single month's report.
 Unlike bank-sync apps, this captures **line-item receipt data**. A bank only ever sees
 `KROGER $142.87`; this sees what was actually in the basket.
 
-Your records live on your devices and nowhere else. They sync between them by a
-sealed file, over the Wi-Fi, or through a relay you run yourself on Cloudflare's
-free plan ([docs/relay.md](docs/relay.md)). Everything that leaves a device is
-sealed first, under a phrase only your devices know: the relay sees scrambled
-bytes, device ids, sizes and timing, and cannot read a receipt.
+Your records live on your devices and nowhere else. In the app they sync on
+their own through a relay you run yourself on Cloudflare's free plan
+([docs/relay.md](docs/relay.md)): Settings → *Sync* → *Set up sync* on one
+device, *Join with a sync code* on the others. The `raven` CLI can also sync by
+a sealed file carried by hand. Everything that leaves a device is sealed
+first, under a phrase only your devices know: the relay sees scrambled bytes,
+device ids, sizes and timing, and cannot read a receipt.
 
 ## Sales tax
 

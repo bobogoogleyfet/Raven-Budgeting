@@ -34,8 +34,8 @@ and fetch and open everything in the mailbox. A file handed across a table
 needed the phrase *and* the file; the relay hands out the file. So a phrase
 used with the relay is one the app made — random words drawn by the device,
 strong enough that guessing is not a plan — never one somebody typed in. File
-and Wi-Fi sync keep accepting a typed phrase, because they keep needing the
-file or the room as well.
+sync (the CLI's) keeps accepting a typed phrase, because it keeps needing the
+file as well.
 
 The relay stores `sha256(token)` when a mailbox is claimed and requires the
 token on every request after. Knowing the mailbox address without the token
@@ -241,31 +241,46 @@ than that the other device has not invited anyone.
 
 ## In the app
 
-Settings → *Online* is the whole of it. On the device with the books,
-*Start syncing online* asks for the relay key, offers an invite, and shows
-the phrase once — large, copyable, and called what it is, a password for the
-books. On the new device, *Join with a phrase* asks the core whether this
-device may join before it asks for anything else, then takes the invite,
-withdraws it and introduces itself. From then on both sync on their own, on
-the schedule under **When**, and the section only says how that is going:
-connected or not, when it last synced, and what is wrong if something is.
-*Show phrase* brings the phrase back behind a tap; *Turn off* stops syncing
-and keeps it. Under *Devices* the section lists the other devices by the first
-eight characters of their ids — and says which this one is — with when each
-was last heard from and last sent to; *Forget* stops syncing with one (see
-**Forgetting a device**), after a confirmation that says nothing on that device
-is deleted and that it can join again with the phrase, and then syncs.
+The relay is the app's only sync; file sync remains in the CLI.
+Settings → *Sync* is the whole of it, written for somebody who has never heard
+of a relay: the UI says *sync code* for the phrase, *server password* for the
+relay key, and *Other device 1, 2, …* for the peers, and never shows an id, a
+status code or the service's own error sentences. Those stay in
+`RelaySyncState.problem` and the exceptions; the screen picks its words from
+the kind of trouble (`SyncTrouble`, and `troubleOf` for a thrown error), all of
+them in `app/lib/src/screens/settings/sync_wording.dart`.
+
+- **Off**, two buttons. On the device with the books, *Set up sync* asks for
+  the server password — only when it is needed: a device that holds it, or
+  has been in the group before, tries without — offers an invite, and shows
+  the six words once, large, numbered and copyable, with a line saying anyone
+  who has them can see the budget. On a new device, *Join with a sync code*
+  asks the core whether this device may join before it shows a box to type
+  in; a device with a budget of its own is told joining would erase it, and
+  to set up sync there instead. The words may be typed with spaces or dashes
+  and any capitals. Then it takes the invite, withdraws it and introduces
+  itself.
+- **On**, one status line — *Up to date · synced 2 minutes ago*, *Syncing…*,
+  *Can't reach sync right now — will keep trying*, or a sentence saying what
+  is wrong and what to do — then *Your devices* (hidden while there are no
+  others): *This device* and *Other device 1, 2, …*, ordered by device id so
+  the numbers stay put, each with when it last synced. *Remove* on one forgets
+  it (see **Forgetting a device**) after a confirmation that it is not deleted
+  from that device and can join again with the sync code. *Add another
+  device* offers a fresh invite for 7 days, the code behind *Show sync code*;
+  *Turn off sync* stops syncing, after saying nothing is deleted, and keeps
+  the phrase.
 
 The relay's address is compiled in — `--dart-define=RAVEN_RELAY=https://…`,
-which `scripts/build-web.sh` passes from the environment — and can be changed
-in Settings on every platform but the web, where the page's policy allows
-only the relay it was built with. A build with neither says that online sync
-is not set up for it.
+which `scripts/build-web.sh` passes from the environment. On every platform
+but the web, where the page's policy allows only the relay it was built with,
+it can be changed under Settings → *Advanced* → *Sync server address*, for
+somebody who runs their own. A build with neither says sync isn't available
+in this version of the app.
 
-The phrase is the one the Wi-Fi uses too: a device belongs to one sync group.
-Starting online sync where a phrase was typed for the Wi-Fi replaces it with a
-generated one, and the section says so first, because the devices paired over
-the Wi-Fi then need the new phrase.
+A phrase typed for file sync (in the CLI) or Wi-Fi sync (an older release of the
+app) is not one the relay accepts. Setting up sync replaces it with a
+generated one; a device that is on with one is told to join again.
 
 ## Deploying the relay
 
