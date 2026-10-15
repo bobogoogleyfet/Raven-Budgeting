@@ -34,12 +34,22 @@
 //! each device already downloads them, and a device that has not can be told
 //! to rather than shipped 389 rows over a USB stick.
 
+//!
+//! # The relay is a transport, not a server
+//!
+//! Devices that cannot reach each other — a phone on cellular, a browser tab —
+//! can leave bundles in a mailbox on a relay (`docs/relay.md`). It changes
+//! nothing above: what it stores is the same sealed bytes a file holds, which
+//! it cannot read. All this crate contributes is [`relay::credentials`], the
+//! mailbox and token a phrase names; the HTTP is each frontend's.
+
 pub mod bundle;
 pub mod crypto;
 pub mod device;
 pub mod entity;
 pub mod hlc;
 pub mod merge;
+pub mod relay;
 
 pub use bundle::{Bundle, BundleError, Change};
 pub use hlc::{DeviceId, Hlc};
