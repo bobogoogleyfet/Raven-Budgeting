@@ -28,6 +28,15 @@ parameters the bundle key uses — over the phrase with the fixed salt
 Neither is the bundle key, and neither yields it: the bundle key is derived
 under a random per-file salt.
 
+That makes the phrase the whole secret, and on a relay anyone can reach, a
+guessable one is no secret at all: whoever guesses it can derive both values
+and fetch and open everything in the mailbox. A file handed across a table
+needed the phrase *and* the file; the relay hands out the file. So a phrase
+used with the relay is one the app made — random words drawn by the device,
+strong enough that guessing is not a plan — never one somebody typed in. File
+and Wi-Fi sync keep accepting a typed phrase, because they keep needing the
+file or the room as well.
+
 The relay stores `sha256(token)` the first time a mailbox is used and requires
 the token on every request after. Knowing the mailbox address without the
 token gets nothing.
@@ -72,10 +81,17 @@ socket with code `4401` if it is wrong. After that the relay sends
 pulls. A socket that drops is reopened with backoff; nothing is lost while it
 is down, because the inbox is the record and the socket is only a doorbell.
 
+There is no reply to a correct token, so a client cannot tell the moment the
+doorbell starts working. It pulls once straight after sending the token, which
+covers anything posted in between.
+
 ### Keeping
 
 A bundle nobody has fetched in 30 days is deleted, as is an invite after 7, and
-a mailbox untouched for 180 days entirely. The relay is not a backup.
+a mailbox untouched for 180 days entirely — its token hash with it, so the next
+device to use that address claims it afresh. A fetch restarts a bundle's 30
+days, so one that fails to open, which devices leave in place, stays while they
+keep trying. The relay is not a backup.
 
 ## What a device does
 
