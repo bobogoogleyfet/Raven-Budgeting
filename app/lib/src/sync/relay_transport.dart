@@ -41,6 +41,10 @@ const int maxRelayMessage = 1024;
 /// one closed with, and still means "do not reconnect".
 const int relayUnauthorized = 4401;
 
+/// The close code the relay sends a watch socket that a newer one for the
+/// same device has displaced.
+const int relayReplaced = 4000;
+
 /// The subprotocol a watch socket speaks; the relay echoes back only this.
 const String relaySubprotocol = 'raven.v1';
 
@@ -424,9 +428,11 @@ String relayStatusMessage(int status, String what, String where) {
         'the device that starts online sync needs it.',
     413 => '${_capital(what)} is larger than the relay accepts (16 MiB), so it '
         'was not sent (413).',
-    429 => 'The relay is holding as many bundles for that device as it will '
-        '(429); it has to pull before it can be sent more. Nothing was marked '
-        'as sent, so nothing is lost.',
+    429 => 'The relay is not taking this right now (429): either it holds as '
+        'many bundles for that device as it will, and that device has to pull '
+        'first, or it is slowing down an address after repeated failures. '
+        'Nothing was marked as sent, so nothing is lost; it is tried again '
+        'later.',
     400 => 'The relay refused $what as malformed (400).',
     404 => 'The relay at $where does not know that address (404) — check the '
         'relay address points at the relay itself.',

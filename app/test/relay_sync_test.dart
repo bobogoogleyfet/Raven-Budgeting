@@ -174,6 +174,18 @@ void main() {
     await bench.sync.dispose();
   });
 
+  test('a socket displaced by a newer one for this device waits before '
+      'reconnecting, rather than displacing it back', () async {
+    final bench = RelayBench();
+    await bench.sync.load();
+    await settle();
+    bench.relay.watches.single.hangUp(relayReplaced);
+    await settle();
+    expect(bench.waits.last, const Duration(milliseconds: 60),
+        reason: 'as though it had already failed five times');
+    await bench.sync.dispose();
+  });
+
   test('the backoff doubles to a cap, with jitter below it', () {
     final random = Random(7);
     for (var attempt = 0; attempt < 30; attempt++) {

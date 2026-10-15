@@ -820,6 +820,13 @@ class RelaySync {
       _halt(relayStatusMessage(401, 'the doorbell', ''));
       return;
     }
+    if (watch.closeCode == relayReplaced) {
+      // A newer socket for this same device took its place — the same
+      // database open twice. Reconnecting at once would only displace that
+      // one in turn, back and forth for as long as both were open, so this
+      // waits as though it had already failed several times.
+      _attempts = max(_attempts, 5);
+    }
     _scheduleReconnect();
   }
 
