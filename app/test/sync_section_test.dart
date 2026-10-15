@@ -2,7 +2,7 @@ import 'dart:typed_data';
 
 import 'package:app/src/api.dart';
 import 'package:app/src/browser/browser.dart' show PickedFile;
-import 'package:app/src/screens/settings_screen.dart';
+import 'package:app/src/screens/settings/sync_section.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
