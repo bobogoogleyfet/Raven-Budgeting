@@ -7,13 +7,17 @@
 ///
 /// # What must never leave this file
 ///
-/// The token. It goes in an `Authorization` header and in the subprotocol a
-/// watch socket is opened with, and nowhere else: never a URL, never an
+/// The token. It goes in an `Authorization` header — and, in a browser, which
+/// cannot put a header on a WebSocket, in the subprotocol a watch socket is
+/// opened with (`relay_socket.dart`) — and nowhere else: never a URL, never an
 /// error message, never a log line. Nor the relay key, which goes only in the
-/// `X-Raven-Claim` header of the invite that claims a mailbox. Errors name the relay's address and what was being
-/// asked for, which is everything a person needs and nothing an attacker
-/// does. Redirects are refused rather than followed, so a relay that answers
-/// with one cannot have the header carried to somewhere else.
+/// `X-Raven-Claim` header of the invite that claims a mailbox. Errors name the
+/// relay's address and what was being asked for, which is everything a person
+/// needs and nothing an attacker does. Redirects are refused rather than
+/// followed, so a relay that answers with one cannot have the header carried
+/// to somewhere else; a native watch socket, which `dart:io` does redirect,
+/// sends the token only in the header it drops when a redirect leaves the
+/// origin.
 library;
 
 import 'dart:async';
@@ -24,6 +28,7 @@ import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../api.dart' show RelayCredentials;
+import 'relay_socket.dart';
 
 /// The largest body the relay accepts. A response is read into memory, so it
 /// is capped; anything bigger is not a bundle.
@@ -124,7 +129,7 @@ abstract interface class RelayTransport {
   /// `DELETE invite`.
   Future<void> deleteInvite();
 
-  /// Open `watch/{device}`, with the token in the subprotocol. Throws if the
+  /// Open `watch/{device}`, with the token. Throws if the
   /// socket cannot be opened; a [RelayException] with status 401 means the
   /// relay refused the token, which reconnecting will not change.
   Future<RelayWatch> watch(String device);
@@ -384,12 +389,13 @@ class HttpRelayTransport implements RelayTransport {
     final url = _url(<String>['watch', device]);
     final socketUrl = url.replace(scheme: url.scheme == 'https' ? 'wss' : 'ws');
     try {
-      // A browser cannot put a header on a WebSocket but can name
-      // subprotocols, so the token travels there, and the relay checks it
-      // before the socket exists.
-      final channel = WebSocketChannel.connect(
+      // In `Authorization` natively, in a subprotocol in a browser: see
+      // relay_socket.dart. Either way the relay checks it before the socket
+      // exists.
+      final channel = openRelaySocket(
         socketUrl,
-        protocols: <String>[relaySubprotocol, 'bearer.${credentials.token}'],
+        protocol: relaySubprotocol,
+        token: credentials.token,
       );
       await channel.ready.timeout(const Duration(seconds: 30));
       return _ChannelWatch(channel);
