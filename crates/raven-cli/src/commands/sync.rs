@@ -53,7 +53,11 @@ enum SyncCommand {
     /// which every device in the group then uses for the relay. A phrase that
     /// is given has to be one generated this way — on a relay the phrase alone
     /// opens the mailbox, so one somebody made up is refused.
-    Invite(RelayArgs),
+    ///
+    /// The first invite into a mailbox opens it on the relay, and that takes
+    /// the relay key (`--claim-key`, or `$RAVEN_CLAIM_KEY`). Inviting another
+    /// device into a group that already has its mailbox does not.
+    Invite(InviteArgs),
     /// Join the sync group whose invite is waiting on a relay.
     ///
     /// Destructive in the same way joining always is: this device's own
@@ -89,12 +93,9 @@ impl RelayArgs {
                 .into_string()
                 .map_err(|_| anyhow::anyhow!("RAVEN_RELAY is not valid UTF-8"))?,
         };
-        anyhow::ensure!(
-            url.starts_with("https://") || url.starts_with("http://"),
-            "the relay URL has to start with https:// (or http:// for one on this \
-             machine): {url}"
-        );
-        Ok(url.trim_end_matches('/').to_string())
+        // Not echoed: an address with a user and password in it is refused,
+        // and repeating it would print the password.
+        raven_core::sync::relay::checked_relay_url(&url).map_err(|e| anyhow::anyhow!("{e}"))
     }
 
     /// The relay phrase, in the one spelling every use of it must share.
@@ -122,6 +123,46 @@ impl RelayArgs {
         }
     }
 }
+
+/// `raven sync invite`: a relay and a phrase, and the relay key that opens a
+/// new mailbox.
+#[derive(Args)]
+pub(super) struct InviteArgs {
+    #[command(flatten)]
+    pub(super) relay: RelayArgs,
+
+    /// The relay key: the `CLAIM_KEY` secret set on the relay when it was
+    /// deployed. Needed only to open a mailbox the relay does not hold yet —
+    /// the first invite of a sync group.
+    ///
+    /// Defaults to `$RAVEN_CLAIM_KEY`, which is the better of the two for the
+    /// same reason as the phrase: an argument is visible in `ps` and in shell
+    /// history. Never printed, and never sent by any other command — only the
+    /// device that starts a group needs it.
+    #[arg(long, value_name = "KEY")]
+    claim_key: Option<String>,
+}
+
+impl InviteArgs {
+    /// `--claim-key`, else the environment, else `None`, checked.
+    pub(super) fn claim_key(&self) -> anyhow::Result<Option<String>> {
+        let given = match self.claim_key.as_deref().filter(|k| !k.is_empty()) {
+            Some(key) => key.to_string(),
+            None => match non_empty_env(CLAIM_KEY_ENV) {
+                Some(key) => key
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("RAVEN_CLAIM_KEY is not valid UTF-8"))?,
+                None => return Ok(None),
+            },
+        };
+        raven_core::sync::relay::checked_claim_key(&given)
+            .map(Some)
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+}
+
+/// The environment variable that carries the relay key.
+const CLAIM_KEY_ENV: &str = "RAVEN_CLAIM_KEY";
 
 /// A phrase given for the relay, normalised, or the reason it cannot be one.
 fn relay_phrase(given: &str) -> anyhow::Result<String> {

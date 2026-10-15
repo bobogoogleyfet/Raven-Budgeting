@@ -7,6 +7,11 @@
 //! nothing" is checked rather than assumed. It holds bytes and nothing else,
 //! as the real one does; whether anything *arrived* is checked with a second
 //! `raven` command on the other device.
+//!
+//! It enforces claiming as the spec does: a mailbox it does not hold yet is
+//! opened only by a request carrying the right relay key, refused with `403`
+//! for a wrong one and `401` for none. The WebSocket doorbell is not here —
+//! the CLI never opens one.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -25,6 +30,13 @@ const PHRASE: &str = "glider-armchair-drop-down-unwound-saffron-tabasco";
 /// Also a relay phrase, and a different one.
 const OTHER_PHRASE: &str = "abacus-zoom-reunion-shirt-glider-tabasco";
 
+/// The fake relay's `CLAIM_KEY`, which every test device has in its
+/// environment unless a test says otherwise.
+const CLAIM_KEY: &str = "test-relay-key-5f0c1e27a9d84b36";
+
+/// A key of the right shape that is not the relay's.
+const WRONG_CLAIM_KEY: &str = "not-the-relay-key-0000000000000000";
+
 // ---------------------------------------------------------------------------
 // The fake relay
 // ---------------------------------------------------------------------------
@@ -38,14 +50,18 @@ struct Stored {
 
 #[derive(Default)]
 struct State {
-    /// The token each mailbox was first used with. The real relay keeps a
-    /// hash; a fake has nothing to protect.
+    /// The token each mailbox was claimed with. The real relay keeps a hash;
+    /// a fake has nothing to protect.
     tokens: HashMap<String, String>,
+    /// Answer every request with a redirect, as a relay that has moved — or
+    /// something pretending to be the relay — would.
+    redirect: bool,
     /// By id, which sorts in arrival order as the spec promises.
     bundles: BTreeMap<String, Stored>,
     invites: HashMap<String, Vec<u8>>,
     next: u64,
-    /// `"METHOD /path"` for every request, in order.
+    /// `"METHOD /path"` for every request, in order, with ` +claim` on the
+    /// end of any that carried a relay key.
     log: Vec<String>,
 }
 
@@ -114,6 +130,26 @@ impl FakeRelay {
         let mut state = self.state.lock().expect("lock");
         state.tokens.insert(mailbox.to_string(), token.to_string());
     }
+
+    /// Whether any mailbox has been claimed.
+    fn claimed(&self) -> bool {
+        !self.state.lock().expect("lock").tokens.is_empty()
+    }
+
+    /// Every request that carried a relay key.
+    fn claims(&self) -> Vec<String> {
+        let state = self.state.lock().expect("lock");
+        state
+            .log
+            .iter()
+            .filter(|l| l.ends_with(" +claim"))
+            .cloned()
+            .collect()
+    }
+
+    fn redirect_everything(&self) {
+        self.state.lock().expect("lock").redirect = true;
+    }
 }
 
 /// One HTTP/1.1 exchange, then close.
@@ -155,13 +191,22 @@ fn serve(stream: TcpStream, state: &Mutex<State>) {
         200 => "OK",
         201 => "Created",
         204 => "No Content",
+        307 => "Temporary Redirect",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         _ => "Not Found",
     };
     let mut out = stream;
+    // Somewhere this same relay would log, so a redirect that was followed
+    // would show up as a second request.
+    let location = if status == 307 {
+        "Location: /moved\r\n"
+    } else {
+        ""
+    };
     let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n",
         reply.len()
     );
     let _ = out.write_all(head.as_bytes());
@@ -177,7 +222,12 @@ fn route(
     body: Vec<u8>,
 ) -> (u16, Vec<u8>) {
     let mut state = state.lock().expect("lock");
-    state.log.push(format!("{method} {path}"));
+    let claim = headers.get("x-raven-claim");
+    let mark = if claim.is_some() { " +claim" } else { "" };
+    state.log.push(format!("{method} {path}{mark}"));
+    if state.redirect {
+        return (307, Vec::new());
+    }
 
     if path == "/v1/health" {
         return (200, b"ok".to_vec());
@@ -195,10 +245,17 @@ fn route(
     };
     match state.tokens.get(mailbox) {
         Some(known) if known != token => return (401, Vec::new()),
+        // Already claimed: a key sent anyway changes nothing.
         Some(_) => {}
-        None => {
-            state.tokens.insert(mailbox.to_string(), token.to_string());
-        }
+        // Unclaimed. Only the relay key opens it, and nothing is stored for a
+        // request without one.
+        None => match claim.map(String::as_str) {
+            None => return (401, Vec::new()),
+            Some(key) if key != CLAIM_KEY => return (403, Vec::new()),
+            Some(_) => {
+                state.tokens.insert(mailbox.to_string(), token.to_string());
+            }
+        },
     }
 
     let segments: Vec<&str> = rest.split('/').collect();
@@ -309,6 +366,11 @@ impl Device {
 
     /// `None` runs with no phrase in the environment at all.
     fn run_with(&self, args: &[&str], phrase: Option<&str>) -> Run {
+        self.run_keyed(args, phrase, Some(CLAIM_KEY))
+    }
+
+    /// [`Self::run_with`], choosing the relay key in the environment too.
+    fn run_keyed(&self, args: &[&str], phrase: Option<&str>, claim_key: Option<&str>) -> Run {
         let mut cmd = Command::cargo_bin("raven").expect("the raven binary must build");
         cmd.arg("--db").arg(&self.db).args(args);
         if args.first() == Some(&"sync")
@@ -322,6 +384,10 @@ impl Device {
             None => cmd.env_remove("RAVEN_SYNC_PHRASE"),
         };
         cmd.env_remove("RAVEN_RELAY");
+        match claim_key {
+            Some(key) => cmd.env("RAVEN_CLAIM_KEY", key),
+            None => cmd.env_remove("RAVEN_CLAIM_KEY"),
+        };
         let out = cmd.output().expect("run raven");
         Run {
             ok: out.status.success(),
@@ -674,6 +740,7 @@ fn the_relay_can_come_from_the_environment() {
         .arg(&h.laptop.db)
         .args(["sync", "invite"])
         .env("RAVEN_SYNC_PHRASE", PHRASE)
+        .env("RAVEN_CLAIM_KEY", CLAIM_KEY)
         .env("RAVEN_RELAY", &h.relay.url)
         .output()
         .expect("run");
@@ -695,4 +762,149 @@ fn the_relay_can_come_from_the_environment() {
         text.contains("--relay") && text.contains("RAVEN_RELAY"),
         "{text}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Claiming, and the transport rules
+// ---------------------------------------------------------------------------
+
+#[test]
+fn only_an_invite_sends_the_relay_key() {
+    // Every device here has the key in its environment; only the request
+    // that opens the mailbox may carry it.
+    let h = Household::paired();
+    h.phone
+        .run(&["location", "--name", "Gas Stop", "--rate", "6.1"])
+        .expect_ok("location");
+    h.phone.run(&["sync", "push"]).expect_ok("sync push");
+    h.laptop.run(&["sync", "pull"]).expect_ok("sync pull");
+    h.laptop.run(&["sync", "push"]).expect_ok("sync push");
+
+    let claims = h.relay.claims();
+    assert!(!claims.is_empty(), "the first invite claims the mailbox");
+    assert!(
+        claims
+            .iter()
+            .all(|c| c.starts_with("PUT ") && c.contains("/invite")),
+        "{claims:?}"
+    );
+}
+
+#[test]
+fn a_first_invite_without_the_relay_key_says_to_pass_it() {
+    let h = Household::new();
+    let text = h
+        .laptop
+        .run_keyed(&["sync", "invite"], Some(PHRASE), None)
+        .expect_failure("sync invite (no key)");
+    assert!(text.contains("not been claimed"), "{text}");
+    assert!(
+        text.contains("--claim-key") && text.contains("RAVEN_CLAIM_KEY"),
+        "{text}"
+    );
+    assert!(!h.relay.has_invite(), "nothing stored");
+    assert!(!h.relay.claimed(), "and no mailbox opened");
+}
+
+#[test]
+fn a_wrong_relay_key_is_refused_and_never_printed() {
+    let h = Household::new();
+    let text = h
+        .laptop
+        .run_keyed(&["sync", "invite"], Some(PHRASE), Some(WRONG_CLAIM_KEY))
+        .expect_failure("sync invite (wrong key)");
+    assert!(text.contains("relay key is wrong"), "{text}");
+    assert!(text.contains("403"), "{text}");
+    assert!(
+        !text.contains(WRONG_CLAIM_KEY),
+        "no key may be echoed:\n{text}"
+    );
+    assert!(!h.relay.has_invite());
+    assert!(!h.relay.claimed());
+
+    // The flag is checked the same way, and is not echoed either.
+    let text = h
+        .laptop
+        .run_keyed(
+            &["sync", "invite", "--claim-key", WRONG_CLAIM_KEY],
+            Some(PHRASE),
+            None,
+        )
+        .expect_failure("sync invite (wrong key as a flag)");
+    assert!(text.contains("relay key is wrong"), "{text}");
+    assert!(!text.contains(WRONG_CLAIM_KEY), "{text}");
+}
+
+#[test]
+fn the_right_relay_key_is_never_printed_either() {
+    let h = Household::new();
+    let invited = h.laptop.run(&["sync", "invite"]).expect_ok("sync invite");
+    assert!(!invited.contains(CLAIM_KEY), "{invited}");
+    let joined = h.phone.run(&["sync", "join"]).expect_ok("sync join");
+    assert!(!joined.contains(CLAIM_KEY), "{joined}");
+}
+
+#[test]
+fn a_key_that_cannot_be_one_is_refused_before_anything_is_sent() {
+    let h = Household::new();
+    let text = h
+        .laptop
+        .run_keyed(&["sync", "invite"], Some(PHRASE), Some("hunter2"))
+        .expect_failure("sync invite (short key)");
+    assert!(text.contains("relay key"), "{text}");
+    assert!(!text.contains("hunter2"), "{text}");
+    assert_eq!(h.relay.requests(), 0);
+}
+
+#[test]
+fn a_device_inviting_into_a_claimed_mailbox_needs_no_key() {
+    // Another device joining a group whose mailbox is long open: nobody but
+    // the owner should have to hold the relay key for that.
+    let h = Household::paired();
+    h.laptop
+        .run_keyed(&["sync", "invite"], Some(PHRASE), None)
+        .expect_ok("sync invite (claimed, no key)");
+    assert!(h.relay.has_invite());
+}
+
+#[test]
+fn a_redirect_is_not_followed() {
+    let h = Household::paired();
+    h.relay.redirect_everything();
+    let before = h.relay.requests();
+    let text = h
+        .phone
+        .run(&["sync", "pull"])
+        .expect_failure("sync pull (redirected)");
+    assert!(text.contains("redirect"), "{text}");
+    assert!(text.contains("307"), "{text}");
+    assert_eq!(
+        h.relay.requests(),
+        before + 1,
+        "one request, and the redirect not followed"
+    );
+    assert_eq!(h.relay.count("GET", "/moved"), 0);
+}
+
+#[test]
+fn plain_http_to_anywhere_but_this_machine_is_refused_before_anything_is_sent() {
+    let h = Household::paired();
+    let before = h.relay.requests();
+    for url in [
+        "http://localhost.evil.com:8787",
+        "http://localhost@evil.com",
+        "http://192.0.2.10:8787",
+        "ftp://relay.example.dev",
+    ] {
+        let device = Device {
+            db: h.phone.db.clone(),
+            relay: url.to_string(),
+        };
+        let text = device
+            .run(&["sync", "pull"])
+            .expect_failure("sync pull (bad relay URL)");
+        assert!(text.contains("https://"), "{url}: {text}");
+        assert!(!text.contains("evil.com"), "{url}: not echoed: {text}");
+    }
+    assert_eq!(h.relay.requests(), before, "nothing reached any relay");
 }

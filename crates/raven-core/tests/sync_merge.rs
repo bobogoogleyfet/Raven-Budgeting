@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{empty_db, seeded_db};
+use common::{at, empty_db, seeded_db};
 use raven_core::Db;
 use raven_core::repo::{categories, locations};
 use raven_core::sync::{bundle, device, merge};
@@ -55,7 +55,7 @@ fn a_change_made_on_one_device_arrives_on_the_other() {
     let pantry = categories::create_group(&laptop, "Pantry").expect("create");
     categories::create(&laptop, pantry.id, "Flour").expect("create");
 
-    let applied = sync(&laptop, &phone, 1_000);
+    let applied = sync(&laptop, &phone, at(1_000));
     assert!(applied.applied > 0);
     assert!(applied.deferred.is_empty(), "{:?}", applied.deferred);
 
@@ -79,9 +79,9 @@ fn the_same_bundle_applied_twice_changes_nothing_the_second_time() {
     categories::create_group(&laptop, "Pantry").expect("create");
 
     let peer = device::id(&phone).expect("id");
-    let out = merge::export(&laptop, &peer, 1_000).expect("export");
-    let first = merge::import(&phone, &out, 1_000).expect("first");
-    let second = merge::import(&phone, &out, 1_100).expect("second");
+    let out = merge::export(&laptop, &peer, at(1_000)).expect("export");
+    let first = merge::import(&phone, &out, at(1_000)).expect("first");
+    let second = merge::import(&phone, &out, at(1_100)).expect("second");
 
     assert!(first.applied > 0);
     assert_eq!(second.applied, 0, "nothing new the second time");
@@ -103,10 +103,10 @@ fn an_applied_change_is_not_sent_back_as_our_own() {
     let phone = empty_db();
     categories::create_group(&laptop, "Pantry").expect("create");
 
-    sync(&laptop, &phone, 1_000);
+    sync(&laptop, &phone, at(1_000));
 
     // Now the phone sends to the laptop. It has authored nothing.
-    let back = merge::export(&phone, &device::id(&laptop).expect("id"), 2_000).expect("export");
+    let back = merge::export(&phone, &device::id(&laptop).expect("id"), at(2_000)).expect("export");
     let echoed = back.changes.iter().any(|c| {
         c.body
             .get("name")
@@ -133,8 +133,8 @@ fn the_later_edit_wins_and_the_earlier_one_is_kept() {
     let phone = empty_db();
 
     // Start them agreeing.
-    sync(&laptop, &phone, 1_000);
-    sync(&phone, &laptop, 1_100);
+    sync(&laptop, &phone, at(1_000));
+    sync(&phone, &laptop, at(1_100));
 
     let home_l = locations::find_by_name(&laptop, "Home")
         .expect("f")
@@ -150,7 +150,7 @@ fn the_later_edit_wins_and_the_earlier_one_is_kept() {
     locations::set_rate(&phone, home_p.id, 84_500).expect("phone edit");
 
     // The phone's edit is later, so it wins on the laptop.
-    let applied = sync(&phone, &laptop, 2_000);
+    let applied = sync(&phone, &laptop, at(2_000));
     assert_eq!(rate_of(&laptop, "Home"), 84_500, "the later edit wins");
     assert_eq!(applied.conflicts, 1, "and the disagreement is recorded");
 
@@ -176,17 +176,17 @@ fn a_peer_simply_being_behind_is_not_a_conflict() {
     // accounts — including two locations both claiming to be home, which the
     // schema refuses outright.
     let phone = empty_db();
-    sync(&laptop, &phone, 1_000);
-    sync(&phone, &laptop, 1_100);
+    sync(&laptop, &phone, at(1_000));
+    sync(&phone, &laptop, at(1_100));
 
     let home_p = locations::find_by_name(&phone, "Home")
         .expect("f")
         .expect("e");
     locations::set_rate(&phone, home_p.id, 84_500).expect("edit");
-    sync(&phone, &laptop, 2_000);
+    sync(&phone, &laptop, at(2_000));
 
     // The laptop now re-sends what it has. The phone already has it.
-    let applied = sync(&laptop, &phone, 2_100);
+    let applied = sync(&laptop, &phone, at(2_100));
     assert_eq!(applied.conflicts, 0, "catching up is not disagreeing");
 }
 
@@ -208,11 +208,11 @@ fn a_row_whose_reference_has_not_arrived_is_deferred_not_forced() {
 
     // Hand over only the category, not its group.
     let peer = device::id(&phone).expect("id");
-    let mut out = merge::export(&laptop, &peer, 1_000).expect("export");
+    let mut out = merge::export(&laptop, &peer, at(1_000)).expect("export");
     out.changes
         .retain(|c| c.entity != "category_group" || c.uuid != pantry.uuid);
 
-    let applied = merge::import(&phone, &out, 1_000).expect("import");
+    let applied = merge::import(&phone, &out, at(1_000)).expect("import");
     assert!(
         applied.deferred.iter().any(|m| m.uuid == flour.uuid),
         "the category should be held back, not misfiled"
@@ -230,7 +230,7 @@ fn a_kind_from_a_newer_release_is_noticed_rather_than_silently_dropped() {
     // schema refuses outright.
     let phone = empty_db();
     let peer = device::id(&phone).expect("id");
-    let mut out = merge::export(&laptop, &peer, 1_000).expect("export");
+    let mut out = merge::export(&laptop, &peer, at(1_000)).expect("export");
     out.changes.push(raven_core::sync::Change {
         entity: "invented_later".to_string(),
         uuid: "u-1".to_string(),
@@ -238,7 +238,7 @@ fn a_kind_from_a_newer_release_is_noticed_rather_than_silently_dropped() {
         body: serde_json::json!({ "name": "?" }),
     });
 
-    let applied = merge::import(&phone, &out, 1_000).expect("import");
+    let applied = merge::import(&phone, &out, at(1_000)).expect("import");
     assert_eq!(applied.unknown_kinds, vec!["invented_later".to_string()]);
 }
 
@@ -271,7 +271,7 @@ fn a_receipt_arrives_with_its_splits_and_still_adds_up() {
     )
     .expect("save");
 
-    let applied = sync(&laptop, &phone, 1_000);
+    let applied = sync(&laptop, &phone, at(1_000));
     assert!(applied.deferred.is_empty(), "{:?}", applied.deferred);
 
     let there = transactions::list(&phone, &raven_core::TxnFilter::default()).expect("list");
@@ -326,7 +326,7 @@ fn re_splitting_a_receipt_replaces_its_parts_rather_than_adding_to_them() {
         ),
     )
     .expect("save");
-    sync(&laptop, &phone, 1_000);
+    sync(&laptop, &phone, at(1_000));
 
     // Now it is all groceries.
     let mut replaced = txn(
@@ -336,7 +336,7 @@ fn re_splitting_a_receipt_replaces_its_parts_rather_than_adding_to_them() {
     );
     replaced.id = Some(id);
     transactions::save(&laptop, &replaced).expect("re-split");
-    sync(&laptop, &phone, 2_000);
+    sync(&laptop, &phone, at(2_000));
 
     let there = transactions::list(&phone, &raven_core::TxnFilter::default()).expect("list");
     assert_eq!(there.len(), 1);
@@ -356,9 +356,9 @@ fn re_importing_your_own_bundle_does_not_make_you_your_own_peer() {
 
     let laptop = seeded_db();
     let mine = device::id(&laptop).expect("id");
-    let out = merge::export(&laptop, "somebody-else", 1_000).expect("export");
+    let out = merge::export(&laptop, "somebody-else", at(1_000)).expect("export");
 
-    let applied = merge::import(&laptop, &out, 1_100).expect("import our own");
+    let applied = merge::import(&laptop, &out, at(1_100)).expect("import our own");
     assert_eq!(applied.applied, 0, "we already have all of it");
 
     let peers = merge::peers(&laptop).expect("peers");
@@ -369,7 +369,7 @@ fn re_importing_your_own_bundle_does_not_make_you_your_own_peer() {
 
     // And a bundle for a real peer still carries everything.
     let phone = empty_db();
-    let applied = sync(&laptop, &phone, 2_000);
+    let applied = sync(&laptop, &phone, at(2_000));
     assert!(
         applied.applied > 0,
         "sync must still carry the whole database"
@@ -398,7 +398,7 @@ fn re_importing_your_own_bundle_records_no_disagreements_and_touches_nothing() {
             vec![split(groceries, 1_359, 0)],
         ),
     );
-    let out = merge::export(&laptop, "somebody-else", 1_000).expect("export");
+    let out = merge::export(&laptop, "somebody-else", at(1_000)).expect("export");
     assert!(!out.changes.is_empty());
     let log_before: Vec<(String, String)> = {
         let mut stmt = laptop
@@ -412,7 +412,7 @@ fn re_importing_your_own_bundle_records_no_disagreements_and_touches_nothing() {
     };
 
     let parsed = bundle::parse(&bundle::render(&out).expect("render")).expect("parse");
-    let applied = merge::import(&laptop, &parsed, 1_100).expect("import our own");
+    let applied = merge::import(&laptop, &parsed, at(1_100)).expect("import our own");
 
     assert_eq!(applied.conflicts, 0);
     assert_eq!(applied.applied, 0);
@@ -443,8 +443,8 @@ fn re_importing_your_own_bundle_records_no_disagreements_and_touches_nothing() {
 
     // Joining from it would throw this device's records away for nothing.
     let fresh = seeded_db();
-    let own = merge::export_everything(&fresh, 1_000).expect("export");
-    let error = merge::join(&fresh, &own, 1_000).expect_err("refused");
+    let own = merge::export_everything(&fresh, at(1_000)).expect("export");
+    let error = merge::join(&fresh, &own, at(1_000)).expect_err("refused");
     assert!(
         error.to_string().contains("written by this device"),
         "{error}"
@@ -475,8 +475,8 @@ fn a_freshly_seeded_device_can_join_and_adopts_the_other_chart_of_accounts() {
         .uuid;
     assert_ne!(mine_before, theirs, "independent seeds differ by uuid");
 
-    let bundle = merge::export(&laptop, "phone", 1_000).expect("export");
-    merge::join(&phone, &bundle, 1_000).expect("join");
+    let bundle = merge::export(&laptop, "phone", at(1_000)).expect("export");
+    merge::join(&phone, &bundle, at(1_000)).expect("join");
 
     // One Groceries, and it is the laptop's.
     let all = categories::list_all(&phone).expect("list");
@@ -536,9 +536,9 @@ fn joining_refuses_to_destroy_work_that_is_actually_on_the_device() {
             .contains("export or merge this work first")
     );
 
-    let bundle = merge::export(&laptop, "phone", 1_000).expect("export");
+    let bundle = merge::export(&laptop, "phone", at(1_000)).expect("export");
     assert!(
-        merge::join(&phone, &bundle, 1_000).is_err(),
+        merge::join(&phone, &bundle, at(1_000)).is_err(),
         "must not wipe it"
     );
     assert_eq!(
@@ -555,7 +555,7 @@ fn a_device_that_has_already_paired_does_not_join_again() {
 
     let laptop = seeded_db();
     let phone = empty_db();
-    sync(&laptop, &phone, 1_000);
+    sync(&laptop, &phone, at(1_000));
 
     let refused = merge::can_join(&phone).expect("check").expect_err("paired");
     assert!(matches!(refused, merge::JoinRefused::AlreadyPaired { .. }));
@@ -569,12 +569,12 @@ fn a_joined_device_syncs_normally_afterwards() {
 
     let laptop = seeded_db();
     let phone = seeded_db();
-    let bundle = merge::export(&laptop, "phone", 1_000).expect("export");
-    merge::join(&phone, &bundle, 1_000).expect("join");
+    let bundle = merge::export(&laptop, "phone", at(1_000)).expect("export");
+    merge::join(&phone, &bundle, at(1_000)).expect("join");
 
     // A later edit on the laptop reaches the phone by ordinary sync.
     categories::create_group(&laptop, "Pantry").expect("create");
-    let applied = sync(&laptop, &phone, 2_000);
+    let applied = sync(&laptop, &phone, at(2_000));
     assert!(applied.applied > 0);
     assert!(applied.deferred.is_empty(), "{:?}", applied.deferred);
     assert!(
