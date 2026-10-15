@@ -11,4 +11,5 @@ pub(crate) mod maintenance;
 pub(crate) mod rates;
 pub(crate) mod report;
 pub(crate) mod sync;
+mod sync_relay;
 pub(crate) mod transactions;
