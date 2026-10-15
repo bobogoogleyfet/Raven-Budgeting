@@ -39,11 +39,6 @@ void main() {
         ),
       );
       expect(sync.state.value.enabled, isFalse);
-      // The relay at 8a4ba90 answers a refused claim before reading its body,
-      // and under `wrangler dev` the next request to the relay then fails with
-      // a 500 (reported; a relay fix, not an app one). A throwaway request
-      // takes that failure, so this test stays about the app.
-      await bench.poke();
 
       final phrase = await sync.start(claimKey: bench.claimKey);
       expect(await isRelayPhrase(phrase), isTrue);
