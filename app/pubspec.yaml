@@ -48,6 +48,10 @@ dependencies:
   # not — the browser build has no sockets to give it.
   http: ^1.6.0
   web_socket_channel: ^3.0.3
+  # The sync code, kept in the system's own store for secrets rather than in
+  # the database, which every backup copies: see lib/src/sync/secret_store.dart.
+  # On Linux it builds against libsecret-1-dev and needs a keyring at runtime.
+  flutter_secure_storage: ^11.2.0
 
 dev_dependencies:
   flutter_test:
