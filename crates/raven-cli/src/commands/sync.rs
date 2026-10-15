@@ -201,6 +201,18 @@ struct SyncImportArgs {
     #[arg(value_name = "FILE")]
     file: PathBuf,
 
+    /// Adopt the file's books wholesale instead of merging them in.
+    ///
+    /// For a database with nothing of its own yet — fresh from `raven init`,
+    /// or a backup being opened — given a file written "for a new device" or
+    /// by a device that had never synced. A plain import into such a database
+    /// would merge two charts of accounts seeded under different ids and
+    /// leave two of every category; joining takes the file's instead. Refused,
+    /// before anything changes, if this database already holds work of its
+    /// own.
+    #[arg(long)]
+    join: bool,
+
     #[command(flatten)]
     phrase: PhraseArgs,
 }
@@ -425,8 +437,14 @@ fn run_sync_import(path: &Path, args: &SyncImportArgs) -> anyhow::Result<()> {
         .with_context(|| format!("could not read {}", args.file.display()))?;
     // The error from here says "the phrase does not match, or the file has
     // been altered" and names neither the phrase nor the file's contents.
-    let applied =
-        sync_service::import_file(&db, &bytes, &phrase, now_millis()).map_err(explain_import)?;
+    let applied = if args.join {
+        if let Err(refused) = sync_service::can_join(&db)? {
+            anyhow::bail!("{refused}");
+        }
+        sync_service::join_file(&db, &bytes, &phrase, now_millis()).map_err(explain_import)?
+    } else {
+        sync_service::import_file(&db, &bytes, &phrase, now_millis()).map_err(explain_import)?
+    };
 
     outln!("read {}", args.file.display());
     report_applied(&applied);

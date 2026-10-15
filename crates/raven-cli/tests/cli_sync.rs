@@ -675,3 +675,64 @@ fn two_separately_seeded_databases_are_told_why_they_cannot_merge() {
         "the refusal should name the cause, not only the constraint:\n{text}"
     );
 }
+
+#[test]
+fn a_fresh_database_joins_from_a_file_without_doubling_its_categories() {
+    // Opening a backup: `raven init` seeds a chart of accounts of its own, and
+    // a plain import would put the file's beside it. `--join` adopts the
+    // file's books instead.
+    let pair = Pair::new();
+    let bundle = pair.file("everything");
+    pair.laptop
+        .run(&["location", "--name", "Corner Shop", "--rate", "7.75"])
+        .expect_ok("location");
+    pair.laptop
+        .run_sealed(&["sync", "export", "--out", bundle.to_str().unwrap()])
+        .expect_ok("sync export");
+
+    let backup = Device {
+        db: pair.dir.path().join("backup.db"),
+    };
+    backup.run(&["init"]).expect_ok("init");
+    let applied = backup
+        .run_sealed(&["sync", "import", "--join", bundle.to_str().unwrap()])
+        .expect_ok("sync import --join");
+    assert!(reported(&applied, "applied") > 0, "{applied}");
+
+    assert!(
+        backup
+            .run(&["location"])
+            .expect_ok("location")
+            .contains("Corner Shop"),
+        "the joined database has the file's books"
+    );
+    assert_eq!(
+        backup.run(&["categories"]).expect_ok("categories"),
+        pair.laptop.run(&["categories"]).expect_ok("categories"),
+        "one chart of accounts, the file's, not two"
+    );
+}
+
+#[test]
+fn joining_from_a_file_is_refused_where_there_is_work_of_its_own() {
+    let pair = Pair::new();
+    let bundle = pair.file("everything");
+    pair.laptop
+        .run_sealed(&["sync", "export", "--out", bundle.to_str().unwrap()])
+        .expect_ok("sync export");
+
+    let busy = Device {
+        db: pair.dir.path().join("busy.db"),
+    };
+    busy.run(&["init"]).expect_ok("init");
+    // An expense is work of its own; a saved shop alone is not.
+    busy.run(&["quick-add", "12.34"]).expect_ok("quick-add");
+    let refused = busy
+        .run_sealed(&["sync", "import", "--join", bundle.to_str().unwrap()])
+        .expect_failure("sync import --join");
+    assert!(refused.contains("already has 1 expense"), "{refused}");
+    assert!(
+        busy.run(&["inbox"]).expect_ok("inbox").contains("12.34"),
+        "a refused join changes nothing"
+    );
+}
