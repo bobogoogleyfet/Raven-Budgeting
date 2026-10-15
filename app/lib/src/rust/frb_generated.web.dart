@@ -168,6 +168,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<int>? dco_decode_opt_list_CastedPrimitive_i_64(dynamic raw);
 
   @protected
+  Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
+
+  @protected
   PreviewDto dco_decode_preview_dto(dynamic raw);
 
   @protected
@@ -175,6 +178,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RefreshDto dco_decode_refresh_dto(dynamic raw);
+
+  @protected
+  RelayCredentialsDto dco_decode_relay_credentials_dto(dynamic raw);
+
+  @protected
+  RelaySyncDto dco_decode_relay_sync_dto(dynamic raw);
 
   @protected
   SplitDraftDto dco_decode_split_draft_dto(dynamic raw);
@@ -372,6 +381,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
   PreviewDto sse_decode_preview_dto(SseDeserializer deserializer);
 
   @protected
@@ -379,6 +391,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RefreshDto sse_decode_refresh_dto(SseDeserializer deserializer);
+
+  @protected
+  RelayCredentialsDto sse_decode_relay_credentials_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RelaySyncDto sse_decode_relay_sync_dto(SseDeserializer deserializer);
 
   @protected
   SplitDraftDto sse_decode_split_draft_dto(SseDeserializer deserializer);
@@ -630,6 +650,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_list_prim_u_8_strict(
+    Uint8List? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_preview_dto(PreviewDto self, SseSerializer serializer);
 
   @protected
@@ -640,6 +666,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_refresh_dto(RefreshDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_relay_credentials_dto(
+    RelayCredentialsDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_relay_sync_dto(RelaySyncDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_split_draft_dto(SplitDraftDto self, SseSerializer serializer);
