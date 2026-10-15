@@ -89,6 +89,9 @@ fn build_filter(
 /// applied before a sort would order whichever fifty happened to come back,
 /// which is a different page from the first fifty of the ordered set — and an
 /// offset into that would be a page of nothing in particular.
+// One argument per filter rather than a struct: a struct would change the
+// generated Dart binding, which only flutter_rust_bridge_codegen may write.
+#[allow(clippy::too_many_arguments)]
 pub async fn list_transactions(
     limit: u32,
     offset: Option<u32>,

@@ -146,8 +146,6 @@ impl Money {
         Money(self.0.saturating_abs())
     }
 
-    /// Addition, `None` on overflow.
-    #[must_use]
     /// Add up amounts a person entered as separate figures.
     ///
     /// Three items rung up under one category are one subtotal, and someone
@@ -167,6 +165,8 @@ impl Money {
         Some(total)
     }
 
+    /// Addition, `None` on overflow.
+    #[must_use]
     pub const fn checked_add(self, rhs: Money) -> Option<Money> {
         match self.0.checked_add(rhs.0) {
             Some(v) => Some(Money(v)),

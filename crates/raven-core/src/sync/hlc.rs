@@ -231,7 +231,7 @@ mod tests {
     fn text_order_matches_clock_order() {
         // These are compared with `<` in SQL, where '9' > '10'. Fixed-width hex
         // is what stops a later edit sorting before an earlier one.
-        let mut clocks = vec![
+        let mut clocks = [
             hlc(9, 0, "d"),
             hlc(10, 0, "d"),
             hlc(9, 10, "d"),
