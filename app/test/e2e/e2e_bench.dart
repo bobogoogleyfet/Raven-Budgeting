@@ -65,6 +65,22 @@ class E2eBench {
     await cli.run(['init']);
   }
 
+  /// One request the relay may fail, with a body as the failing ones had.
+  Future<void> poke() async {
+    final client = HttpClient();
+    try {
+      final request = await client.putUrl(
+        relay.replace(path: '/v1/00000000000000000000000000000000/invite'),
+      );
+      request.add(const [0]);
+      await (await request.close()).drain<void>();
+    } catch (_) {
+      // Whatever it answers.
+    } finally {
+      client.close();
+    }
+  }
+
   /// A receipt entered through the same function the entry form uses.
   Future<void> addReceipt(String merchant) async {
     final groceries =
