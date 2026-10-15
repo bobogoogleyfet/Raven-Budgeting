@@ -112,3 +112,21 @@ minutes while open as a backstop.
 **Joining**: the device with the books `PUT`s an invite. The new device,
 given only the phrase, `GET`s it, joins from it, `DELETE`s it, and pushes —
 its first bundle is what introduces it to the device that invited it.
+
+That first bundle is usually empty, since everything the joiner holds came
+from the inviter, and it is sent anyway: skipping empty bundles would leave the
+inviter never learning the joiner exists. For the same reason a device keeps
+sending to a peer it has never delivered anything to until one bundle has
+gone, so an introduction that failed is retried rather than lost.
+
+**The phrase as typed** is normalised once, where it is entered — trimmed,
+lowercased, words separated by single hyphens — and that canonical string is
+used for everything after. It seals bundles as well as naming the mailbox, and
+sealing takes the phrase byte for byte, so a phrase normalised only on the way
+to the relay would find the mailbox and then open nothing in it.
+
+**A wrong phrase is not refused.** It names a different mailbox, which is
+empty: no invite, nothing waiting. A `401` means only that the relay and the
+device disagree about what the phrase derives, which is a bug, not a typo. So
+a screen that finds no invite says that the phrase may be mistyped, rather
+than that the other device has not invited anyone.
