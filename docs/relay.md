@@ -41,6 +41,13 @@ The relay stores `sha256(token)` when a mailbox is claimed and requires the
 token on every request after. Knowing the mailbox address without the token
 gets nothing.
 
+The app keeps the phrase, and on the device that started online sync the
+relay key too, in the device's own database (the `app_setting` table), so it
+can sync without asking again. A copy of that database — `raven backup`, a
+backup of the app's data, the file copied anywhere — therefore carries both:
+whoever has the copy can read every bundle in the mailbox, and open new
+mailboxes on the relay. Keep backups as private as the phrase.
+
 ### Claiming a mailbox takes the relay key
 
 The relay's address is public — it is compiled into the web app — so if any
@@ -132,9 +139,44 @@ see *Resending* below.
 ## What a device does
 
 **Push**, for each known peer: export what that peer has not been sent; if it
-carries no changes, stop; `POST` it; on `201`, mark it delivered. A bundle the
-relay has accepted is somewhere the peer can read, which is exactly what
-delivered means.
+carries no changes and is not owed (below), stop; `POST` it; on `201`, mark
+it delivered. A bundle the relay has accepted is somewhere the peer can read,
+which is exactly what delivered means. Two empty bundles are owed, and the
+core's timed export (`export_file_if_changed`) writes them itself: the
+introduction to a peer never yet delivered to (see **Joining**), and an
+acknowledgement.
+
+**Acknowledgement-only bundles.** Every bundle says what its sender has seen
+of the receiver, and that is how a lost bundle is noticed (see *Resending*).
+A device that never edits has nothing to send, so it would never say so. A
+device that has been sent changes therefore owes the sender an
+acknowledgement: an empty bundle, written when nothing else has gone to that
+peer for a day, so at most one a day. Receiving one owes nothing back, and an
+empty bundle moves no watermark on either side, so two quiet devices do not
+answer each other's answers forever.
+
+**Passing changes on.** A device knows only the devices that send to it, so
+in a household of three one is often the hub between the other two, and it
+passes each one's changes on to the other. A change keeps the timestamp its
+author gave it, which can be older than what the hub has already sent onward
+— an edit made on a plane, arriving after the hub sent the third device
+something newer. So what a bundle carries is chosen by when each change was
+*written on the sending device* — for one that arrived from elsewhere, when
+it was applied there — not by its author's timestamp, and the watermarks a
+peer acknowledges are readings of the sender's own clock (each bundle's
+`at`). Each change is passed on once, in the next bundle to each other peer,
+however old it is; a bundle carrying it that is lost is sent again like any
+other; and nothing is sent back to the device it just came from. A version
+that arrives again by another route, or is resent, is recognised as one this
+device has already had and is not recorded as a disagreement.
+
+**Forgetting a device.** A phone that was lost, sold or reset is removed from
+the list of devices (`service::sync::forget_peer`): its row goes, with
+everything recorded about the exchange, and nothing more is posted to its
+inbox. What it contributed stays. Forgetting is not a ban — the phrase is the only key — so a device
+that still holds it can come back, by joining again or simply by sending,
+which records it afresh. To shut a device out for good, start again with a
+new phrase.
 
 **Pull**: list the inbox; for each entry in order, fetch it, import it, and
 delete it. A bundle that fails to open (wrong phrase, damaged) is left where it

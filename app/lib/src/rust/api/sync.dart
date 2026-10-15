@@ -32,7 +32,7 @@ Future<SyncStatusDto> syncStatus() =>
 Future<Uint8List> exportBundle({String? peer, required String phrase}) =>
     RustLib.instance.api.crateApiSyncExportBundle(peer: peer, phrase: phrase);
 
-/// [`export_bundle`], or `None` when there is nothing to send.
+/// [`export_bundle`], or `None` when it is not worth sending.
 ///
 /// For a push that runs on a timer — the relay's, every few minutes and a
 /// couple of seconds after each local change. Posting an empty bundle each
@@ -40,13 +40,19 @@ Future<Uint8List> exportBundle({String? peer, required String phrase}) =>
 /// and delete to learn nothing. Nothing is marked as sent when this returns
 /// `None`, so nothing is skipped.
 ///
+/// A bundle with nothing in it is still written in the two cases where it is
+/// the point, and is posted and marked like any other:
+///
+/// * to a peer this device has never delivered anything to — the first
+///   bundle after joining is what introduces this device, and one that was
+///   lost is written again ([`peers_never_sent_to`]);
+/// * to a peer that has sent changes since this device last sent it
+///   anything, a day or more ago — an acknowledgement, so that a device that
+///   never edits still says what it has received, and a bundle lost on the
+///   way to it is sent again (`docs/relay.md`, "Resending").
+///
 /// `None` too when this device has no peers: a timed push has nobody to send
 /// to until a device has joined and introduced itself.
-///
-/// Not for the first bundle a device sends after joining. That one is usually
-/// empty — everything it holds came from the device that invited it — and it
-/// is still the only way that device learns this one exists, so it goes
-/// through [`export_bundle`], which always writes one.
 Future<Uint8List?> exportBundleIfChanged({
   String? peer,
   required String phrase,
@@ -57,15 +63,31 @@ Future<Uint8List?> exportBundleIfChanged({
 
 /// The peers this device has never delivered a bundle to.
 ///
-/// A relay push sends a peer listed here a bundle through [`export_bundle`]
-/// even when there is nothing in it, rather than skipping it through
-/// [`export_bundle_if_changed`]: the first bundle a device sends is what
-/// introduces it (`docs/relay.md`, "Joining"), and one that was lost has to
-/// be sent again rather than waiting for the next change made here. A peer
-/// leaves the list once [`mark_delivered`] has recorded a bundle to it, an
-/// empty one included.
+/// A peer listed here is owed a bundle even when there is nothing in it: the
+/// first bundle a device sends is what introduces it (`docs/relay.md`,
+/// "Joining"), and one that was lost has to be sent again rather than waiting
+/// for the next change made here. [`export_bundle_if_changed`] already
+/// writes one for these; [`export_bundle`] always does. A peer leaves the
+/// list once [`mark_delivered`] has recorded a bundle to it, an empty one
+/// included.
 Future<List<String>> peersNeverSentTo() =>
     RustLib.instance.api.crateApiSyncPeersNeverSentTo();
+
+/// Every device this one syncs with, and when it last heard from and wrote to
+/// each. For a "devices" list, where one that has gone quiet can be seen and
+/// forgotten.
+Future<List<PeerSummaryDto>> peerSummaries() =>
+    RustLib.instance.api.crateApiSyncPeerSummaries();
+
+/// Stop syncing with a device — one that was lost, sold or reset — and forget
+/// what was recorded about it. Nothing more is sent to it; what it already
+/// contributed stays. A device that still holds the phrase can come back by
+/// joining again, or simply by sending, which records it afresh.
+///
+/// `false` when no such device was known, which is not an error: forgetting
+/// twice is forgetting once.
+Future<bool> forgetPeer({required String device}) =>
+    RustLib.instance.api.crateApiSyncForgetPeer(device: device);
 
 /// The relay mailbox and token a pairing phrase names.
 ///
@@ -349,6 +371,39 @@ class LanSyncDto {
           runtimeType == other.runtimeType &&
           enabled == other.enabled &&
           phrase == other.phrase;
+}
+
+/// One device this one syncs with, as a list of devices shows it.
+class PeerSummaryDto {
+  /// Its name within the sync group: the uuid it minted for itself.
+  final String device;
+
+  /// When a bundle from it was last applied here, in milliseconds since the
+  /// epoch. `None` if never — or not since this release began recording it.
+  final int? lastReceivedMillis;
+
+  /// When this device last handed it a bundle, in milliseconds since the
+  /// epoch, on the clock that bundle was stamped with. `None` likewise.
+  final int? lastSentMillis;
+
+  const PeerSummaryDto({
+    required this.device,
+    this.lastReceivedMillis,
+    this.lastSentMillis,
+  });
+
+  @override
+  int get hashCode =>
+      device.hashCode ^ lastReceivedMillis.hashCode ^ lastSentMillis.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PeerSummaryDto &&
+          runtimeType == other.runtimeType &&
+          device == other.device &&
+          lastReceivedMillis == other.lastReceivedMillis &&
+          lastSentMillis == other.lastSentMillis;
 }
 
 /// Where a sync group's bundles wait on a relay, and the right to read them.

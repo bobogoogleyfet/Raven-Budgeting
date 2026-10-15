@@ -124,7 +124,7 @@ pub async fn export_bundle(peer: Option<String>, phrase: String) -> Result<Vec<u
     sync_service::export_file(&db, &addressed_to, &phrase, now_millis()).map_err(to_message)
 }
 
-/// [`export_bundle`], or `None` when there is nothing to send.
+/// [`export_bundle`], or `None` when it is not worth sending.
 ///
 /// For a push that runs on a timer — the relay's, every few minutes and a
 /// couple of seconds after each local change. Posting an empty bundle each
@@ -132,13 +132,19 @@ pub async fn export_bundle(peer: Option<String>, phrase: String) -> Result<Vec<u
 /// and delete to learn nothing. Nothing is marked as sent when this returns
 /// `None`, so nothing is skipped.
 ///
+/// A bundle with nothing in it is still written in the two cases where it is
+/// the point, and is posted and marked like any other:
+///
+/// * to a peer this device has never delivered anything to — the first
+///   bundle after joining is what introduces this device, and one that was
+///   lost is written again ([`peers_never_sent_to`]);
+/// * to a peer that has sent changes since this device last sent it
+///   anything, a day or more ago — an acknowledgement, so that a device that
+///   never edits still says what it has received, and a bundle lost on the
+///   way to it is sent again (`docs/relay.md`, "Resending").
+///
 /// `None` too when this device has no peers: a timed push has nobody to send
 /// to until a device has joined and introduced itself.
-///
-/// Not for the first bundle a device sends after joining. That one is usually
-/// empty — everything it holds came from the device that invited it — and it
-/// is still the only way that device learns this one exists, so it goes
-/// through [`export_bundle`], which always writes one.
 pub async fn export_bundle_if_changed(
     peer: Option<String>,
     phrase: String,
@@ -153,16 +159,57 @@ pub async fn export_bundle_if_changed(
 
 /// The peers this device has never delivered a bundle to.
 ///
-/// A relay push sends a peer listed here a bundle through [`export_bundle`]
-/// even when there is nothing in it, rather than skipping it through
-/// [`export_bundle_if_changed`]: the first bundle a device sends is what
-/// introduces it (`docs/relay.md`, "Joining"), and one that was lost has to
-/// be sent again rather than waiting for the next change made here. A peer
-/// leaves the list once [`mark_delivered`] has recorded a bundle to it, an
-/// empty one included.
+/// A peer listed here is owed a bundle even when there is nothing in it: the
+/// first bundle a device sends is what introduces it (`docs/relay.md`,
+/// "Joining"), and one that was lost has to be sent again rather than waiting
+/// for the next change made here. [`export_bundle_if_changed`] already
+/// writes one for these; [`export_bundle`] always does. A peer leaves the
+/// list once [`mark_delivered`] has recorded a bundle to it, an empty one
+/// included.
 pub async fn peers_never_sent_to() -> Result<Vec<String>, String> {
     let db = db::locked()?;
     sync_service::peers_never_sent_to(&db).map_err(to_message)
+}
+
+/// One device this one syncs with, as a list of devices shows it.
+pub struct PeerSummaryDto {
+    /// Its name within the sync group: the uuid it minted for itself.
+    pub device: String,
+    /// When a bundle from it was last applied here, in milliseconds since the
+    /// epoch. `None` if never — or not since this release began recording it.
+    pub last_received_millis: Option<i64>,
+    /// When this device last handed it a bundle, in milliseconds since the
+    /// epoch, on the clock that bundle was stamped with. `None` likewise.
+    pub last_sent_millis: Option<i64>,
+}
+
+/// Every device this one syncs with, and when it last heard from and wrote to
+/// each. For a "devices" list, where one that has gone quiet can be seen and
+/// forgotten.
+pub async fn peer_summaries() -> Result<Vec<PeerSummaryDto>, String> {
+    let db = db::locked()?;
+    let millis = |m: Option<u64>| m.map(|m| i64::try_from(m).unwrap_or(i64::MAX));
+    Ok(sync_service::peer_summaries(&db)
+        .map_err(to_message)?
+        .into_iter()
+        .map(|peer| PeerSummaryDto {
+            device: peer.device,
+            last_received_millis: millis(peer.last_received_millis),
+            last_sent_millis: millis(peer.last_sent_millis),
+        })
+        .collect())
+}
+
+/// Stop syncing with a device — one that was lost, sold or reset — and forget
+/// what was recorded about it. Nothing more is sent to it; what it already
+/// contributed stays. A device that still holds the phrase can come back by
+/// joining again, or simply by sending, which records it afresh.
+///
+/// `false` when no such device was known, which is not an error: forgetting
+/// twice is forgetting once.
+pub async fn forget_peer(device: String) -> Result<bool, String> {
+    let db = db::locked()?;
+    sync_service::forget_peer(&db, &device).map_err(to_message)
 }
 
 /// Where a sync group's bundles wait on a relay, and the right to read them.

@@ -38,30 +38,38 @@ fn a_device_with_nothing_new_has_nothing_to_send() {
 }
 
 #[test]
-fn the_joiners_first_bundle_is_empty_which_is_why_it_must_not_be_skipped() {
-    // The relay's join pushes unconditionally. This is the reason: everything
-    // the joiner holds came from the inviter, so an if-changed export would
-    // send nothing, and the inviter would never learn the joiner exists.
+fn the_joiners_first_bundle_is_empty_and_is_sent_all_the_same() {
+    // Everything the joiner holds came from the inviter, so its first bundle
+    // carries nothing — and it is still the only way the inviter learns the
+    // joiner exists. So a timer-driven export writes it anyway, until it has
+    // been delivered.
     let laptop = seeded_db();
     let phone = seeded_db();
     let invite = sync_service::export_for_new_device(&laptop, PHRASE, at(1_000)).expect("invite");
     sync_service::join_file(&phone, &invite, PHRASE, at(1_100)).expect("join");
     let laptop_id = sync_service::this_device(&laptop).expect("id");
-
-    let skipped = sync_service::export_file_if_changed(&phone, &laptop_id, PHRASE, at(1_200))
-        .expect("export");
-    assert!(skipped.is_none());
     assert!(
         sync_service::known_peers(&laptop)
             .expect("peers")
             .is_empty()
     );
 
-    let hello = sync_service::export_file(&phone, &laptop_id, PHRASE, at(1_200)).expect("export");
+    let hello = sync_service::export_file_if_changed(&phone, &laptop_id, PHRASE, at(1_200))
+        .expect("export")
+        .expect("the introduction is owed");
+    assert!(opened(&hello).changes.is_empty());
     sync_service::import_file(&laptop, &hello, PHRASE, at(1_300)).expect("import");
     assert_eq!(
         sync_service::known_peers(&laptop).expect("peers"),
         vec![sync_service::this_device(&phone).expect("id")]
+    );
+
+    sync_service::mark_delivered(&phone, &laptop_id, PHRASE, &hello).expect("mark");
+    assert!(
+        sync_service::export_file_if_changed(&phone, &laptop_id, PHRASE, at(1_400))
+            .expect("export")
+            .is_none(),
+        "introduced once, and that is enough"
     );
 }
 
@@ -104,11 +112,23 @@ fn what_arrived_from_a_peer_is_not_news_to_send_back_to_it() {
         .expect("something to send");
     sync_service::import_file(&laptop, &bytes, PHRASE, at(2_100)).expect("import");
 
+    // What goes back is an acknowledgement and nothing else: the laptop has
+    // never sent the phone anything, so it owes one now.
+    let ack = sync_service::export_file_if_changed(&laptop, &phone_id, PHRASE, at(2_200))
+        .expect("export")
+        .expect("an acknowledgement is owed");
+    assert!(opened(&ack).changes.is_empty(), "no echo");
+    sync_service::mark_delivered(&laptop, &phone_id, PHRASE, &ack).expect("mark");
     assert!(
-        sync_service::export_file_if_changed(&laptop, &phone_id, PHRASE, at(2_200))
+        sync_service::export_file_if_changed(&laptop, &phone_id, PHRASE, at(2_300))
             .expect("export")
             .is_none()
     );
+}
+
+fn opened(bytes: &[u8]) -> raven_core::sync::Bundle {
+    let plain = raven_core::sync::crypto::open(bytes, PHRASE).expect("open");
+    raven_core::sync::bundle::parse(&plain).expect("parse")
 }
 
 #[test]

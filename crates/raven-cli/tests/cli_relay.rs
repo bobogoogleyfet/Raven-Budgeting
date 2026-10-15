@@ -56,6 +56,8 @@ struct State {
     /// Answer every request with a redirect, as a relay that has moved — or
     /// something pretending to be the relay — would.
     redirect: bool,
+    /// Answer every bundle posted with `503`, as a relay having a bad minute.
+    refuse_posts: bool,
     /// By id, which sorts in arrival order as the spec promises.
     bundles: BTreeMap<String, Stored>,
     invites: HashMap<String, Vec<u8>>,
@@ -145,6 +147,10 @@ impl FakeRelay {
             .filter(|l| l.ends_with(" +claim"))
             .cloned()
             .collect()
+    }
+
+    fn refuse_posts(&self, refuse: bool) {
+        self.state.lock().expect("lock").refuse_posts = refuse;
     }
 
     fn redirect_everything(&self) {
@@ -260,6 +266,7 @@ fn route(
 
     let segments: Vec<&str> = rest.split('/').collect();
     match (method, segments.as_slice()) {
+        ("POST", ["inbox", _]) if state.refuse_posts => (503, Vec::new()),
         ("POST", ["inbox", to]) => {
             if !headers.contains_key("x-raven-from") {
                 return (400, Vec::new());
@@ -581,11 +588,39 @@ fn a_push_with_nothing_new_posts_nothing() {
         "a push on a timer must not post an empty bundle"
     );
 
-    // And what the laptop applied is not news to send back to the phone.
+    // And what the laptop applied is not news to send back to the phone. It
+    // owes the phone an acknowledgement — it has never sent it anything — and
+    // that is all it sends, once.
     h.laptop.run(&["sync", "pull"]).expect_ok("sync pull");
+    let ack = h.laptop.run(&["sync", "push"]).expect_ok("sync push");
+    assert!(ack.contains("sent 1 bundle"), "{ack}");
     let echo = h.laptop.run(&["sync", "push"]).expect_ok("sync push");
     assert!(echo.contains("sent 0 bundles"), "{echo}");
-    assert_eq!(h.relay.count("POST", "/inbox/"), posts);
+    assert_eq!(h.relay.count("POST", "/inbox/"), posts + 1);
+    let pulled = h.phone.run(&["sync", "pull"]).expect_ok("sync pull");
+    assert_eq!(reported(&pulled, "applied"), 0, "{pulled}");
+}
+
+#[test]
+fn an_introduction_that_failed_is_sent_by_the_next_push() {
+    let h = Household::new();
+    h.laptop.run(&["sync", "invite"]).expect_ok("sync invite");
+    h.relay.refuse_posts(true);
+    let joined = h.phone.run(&["sync", "join"]).expect_failure("sync join");
+    assert!(joined.contains("sync push"), "{joined}");
+    h.relay.refuse_posts(false);
+
+    // Nothing has changed on the phone, and the introduction goes anyway.
+    let pushed = h.phone.run(&["sync", "push"]).expect_ok("sync push");
+    assert!(pushed.contains("introducing this device"), "{pushed}");
+    assert!(pushed.contains("sent 1 bundle"), "{pushed}");
+    h.laptop.run(&["sync", "pull"]).expect_ok("sync pull");
+    let id = h.laptop.run(&["sync", "id"]).expect_ok("sync id");
+    assert!(id.contains(&h.phone.device_id()), "{id}");
+
+    // Once.
+    let again = h.phone.run(&["sync", "push"]).expect_ok("sync push");
+    assert!(again.contains("sent 0 bundles"), "{again}");
 }
 
 #[test]
