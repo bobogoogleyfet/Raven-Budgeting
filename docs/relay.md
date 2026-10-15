@@ -177,7 +177,10 @@ sealing takes the phrase byte for byte, so a phrase normalised only on the way
 to the relay would find the mailbox and then open nothing in it.
 
 **A wrong phrase is not refused.** It names a different mailbox, which is
-empty: no invite, nothing waiting. A `401` means only that the relay and the
-device disagree about what the phrase derives, which is a bug, not a typo. So
+empty: no invite, nothing waiting. Since nobody has claimed that mailbox, the
+relay answers its `GET invite` with `401` rather than `404`, and a joining
+device takes either as "no invite". Anywhere else a `401` means the mailbox
+was never opened or the relay and the device disagree about what the phrase
+derives, which is a bug or a missing invite, not a typo. So
 a screen that finds no invite says that the phrase may be mistyped, rather
 than that the other device has not invited anyone.

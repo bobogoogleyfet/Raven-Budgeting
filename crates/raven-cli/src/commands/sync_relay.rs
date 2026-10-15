@@ -20,7 +20,7 @@ use crate::clock::now_millis;
 use crate::database::open_existing;
 use crate::render::plural;
 
-use super::sync::{RelayArgs, explain_import, format_bytes, report_applied};
+use super::sync::{InviteArgs, RelayArgs, explain_import, format_bytes, report_applied};
 
 /// `raven sync push`: for each known peer, send what it has not been sent.
 ///
@@ -134,8 +134,13 @@ pub(super) fn run_pull(path: &Path, args: &RelayArgs) -> anyhow::Result<()> {
 }
 
 /// `raven sync invite`: offer everything here to a device about to join.
-pub(super) fn run_invite(path: &Path, args: &RelayArgs) -> anyhow::Result<()> {
+pub(super) fn run_invite(path: &Path, invite: &InviteArgs) -> anyhow::Result<()> {
+    let args = &invite.relay;
     let db = open_existing(path)?;
+    // Checked before anything is built or sent, like the phrase. Only this
+    // command reads it: the device that starts a group is the one that opens
+    // its mailbox, and every other request finds it already open.
+    let claim = invite.claim_key()?;
     // Reused when given, so a group that already has a phrase can invite a
     // third device into the same mailbox; drawn fresh otherwise. The CLI
     // stores no phrase, so "the stored one" is whatever the environment says.
@@ -146,7 +151,7 @@ pub(super) fn run_invite(path: &Path, args: &RelayArgs) -> anyhow::Result<()> {
 
     let bytes = sync_service::export_for_new_device(&db, &phrase, now_millis())
         .context("could not build the invite")?;
-    relay.put_invite(&me, &bytes)?;
+    relay.put_invite(&me, &bytes, claim.as_deref())?;
 
     outln!(
         "offered this device's books on the relay ({}), replacing any earlier offer",
@@ -268,6 +273,11 @@ impl Relay {
             // phone's hotspot. What it guards against is waiting forever on a
             // relay that accepted the connection and then went quiet.
             .timeout_global(Some(Duration::from_secs(120)))
+            // Never followed (docs/relay.md, *Transport*). A redirect would
+            // carry the token to wherever the relay — or whoever answered in
+            // its place — pointed, including from https down to http; a
+            // relay that has moved is one to point `--relay` at instead.
+            .max_redirects(0)
             .build()
             .into();
         Ok(Relay {
@@ -345,16 +355,35 @@ impl Relay {
         expect(&response, &[204, 200, 404], "a bundle")
     }
 
-    fn put_invite(&self, from: &str, bytes: &[u8]) -> anyhow::Result<()> {
-        let response = self
+    /// `claim` is the relay key, sent only here: an invite is the request
+    /// that opens a group's mailbox, and the spec has nothing else claim one.
+    fn put_invite(&self, from: &str, bytes: &[u8], claim: Option<&str>) -> anyhow::Result<()> {
+        let mut request = self
             .agent
             .put(self.url("invite"))
             .header("Authorization", self.bearer())
-            .header("X-Raven-From", from)
-            .content_type("application/octet-stream")
-            .send(bytes);
+            .header("X-Raven-From", from);
+        if let Some(key) = claim {
+            request = request.header("X-Raven-Claim", key);
+        }
+        let response = request.content_type("application/octet-stream").send(bytes);
         let response = self.answered(response, "the invite")?;
-        expect(&response, &[204, 200, 201], "the invite")
+        match response.status().as_u16() {
+            // Unclaimed, and no key was sent to claim it with. With a key, a
+            // 401 is the ordinary token refusal below.
+            401 if claim.is_none() => Err(anyhow::anyhow!(
+                "this mailbox has not been claimed on the relay yet (401): the first invite \
+                 of a sync group opens it, and that takes the relay key — the CLAIM_KEY secret \
+                 set when the relay was deployed. Pass --claim-key, or better, set \
+                 RAVEN_CLAIM_KEY in the environment, and invite again. Nothing was stored."
+            )),
+            403 => Err(anyhow::anyhow!(
+                "the relay key is wrong (403): the relay refused to open a mailbox with it. \
+                 It has to match the CLAIM_KEY secret set on the relay exactly. Nothing was \
+                 stored."
+            )),
+            _ => expect(&response, &[204, 200, 201], "the invite"),
+        }
     }
 
     /// `None` when nothing is on offer.
@@ -365,7 +394,11 @@ impl Relay {
             .header("Authorization", self.bearer())
             .call();
         let mut response = self.answered(response, "the invite")?;
-        if response.status().as_u16() == 404 {
+        // 401 as well as 404: a mailbox nobody has claimed is answered 401,
+        // and that is exactly what a mistyped phrase names — a mailbox nobody
+        // ever opened. It means "no invite here", and the caller says so in
+        // words that point at the phrase.
+        if matches!(response.status().as_u16(), 401 | 404) {
             return Ok(None);
         }
         expect(&response, &[200], "the invite")?;
@@ -418,9 +451,11 @@ fn expect(
     }
     Err(match status {
         401 => anyhow::anyhow!(
-            "the relay does not accept this phrase (401): the mailbox it names was opened \
-             with a different token. Both come from the pairing phrase, so check it matches \
-             the other device's exactly — and that both run a release that derives them the \
+            "the relay does not accept this phrase (401): the mailbox it names has not been \
+             opened on this relay, or was opened with a different token. The first `raven \
+             sync invite` of a group opens it, with the relay key; after that, both the \
+             mailbox and the token come from the pairing phrase, so check it matches the \
+             other device's exactly — and that both run a release that derives them the \
              same way."
         ),
         413 => anyhow::anyhow!(
@@ -432,6 +467,12 @@ fn expect(
              lost."
         ),
         400 => anyhow::anyhow!("the relay refused {what} as malformed (400)"),
+        403 => anyhow::anyhow!("the relay refused {what} (403)"),
+        300..=399 => anyhow::anyhow!(
+            "the relay answered {what} with a redirect ({status}), and redirects are not \
+             followed: one would hand the relay token to wherever it pointed. If the relay \
+             has moved, point --relay (or RAVEN_RELAY) at its new address."
+        ),
         404 => anyhow::anyhow!(
             "the relay does not know that address (404) — check --relay points at the \
              relay itself"
