@@ -1574,6 +1574,8 @@ dependencies = [
  "clap",
  "predicates",
  "raven-core",
+ "serde",
+ "serde_json",
  "tempfile",
  "ureq",
 ]

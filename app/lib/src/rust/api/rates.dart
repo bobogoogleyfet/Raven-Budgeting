@@ -31,7 +31,7 @@ Future<RefreshDto> refreshRates() =>
 /// Install a rate workbook the user fetched themselves, as this quarter's.
 ///
 /// The browser's way to a newer table, and a desktop's without a route out;
-/// the CLI's `pacc rates --file` is the same thing. `bytes` is the `.xlsx`
+/// the CLI's `raven rates --file` is the same thing. `bytes` is the `.xlsx`
 /// exactly as Utah publishes it; in a browser, [`refresh_rates`] names the URL.
 /// The core refuses a workbook that is not the current quarter's,
 /// and that refusal is thrown rather than reported: unlike a refresh this is

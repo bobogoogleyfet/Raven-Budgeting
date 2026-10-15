@@ -8,12 +8,23 @@
 //! file handling has to be the frontend's job or it is nobody's. This module
 //! is that frontend's half of the boundary: it moves bytes across the bridge
 //! and does no merging, no crypto and no policy of its own.
+//!
+//! # The relay, and why there is no HTTP here
+//!
+//! A relay (`docs/relay.md`) is one more way for those same bytes to travel.
+//! This module gives the Dart side what it needs to use one — the mailbox and
+//! token a phrase names, a bundle only when there is something in it, and
+//! somewhere to keep the settings — and does none of the talking. Dart's own
+//! HTTP and WebSocket clients work in a browser and on every native target;
+//! a Rust client would need one answer per platform, and no answer at all in
+//! the browser build, which has no sockets to give it.
 
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use raven_core::repo::settings;
 use raven_core::service::sync as sync_service;
+use raven_core::sync::relay;
 
 use crate::api::db;
 use crate::error::to_message;
@@ -111,6 +122,98 @@ pub async fn export_bundle(peer: Option<String>, phrase: String) -> Result<Vec<u
         None => UNPAIRED.to_string(),
     };
     sync_service::export_file(&db, &addressed_to, &phrase, now_millis()).map_err(to_message)
+}
+
+/// [`export_bundle`], or `None` when there is nothing to send.
+///
+/// For a push that runs on a timer — the relay's, every few minutes and a
+/// couple of seconds after each local change. Posting an empty bundle each
+/// time would fill the peer's inbox with envelopes it has to fetch, decrypt
+/// and delete to learn nothing. Nothing is marked as sent when this returns
+/// `None`, so nothing is skipped.
+///
+/// `None` too when this device has no peers: a timed push has nobody to send
+/// to until a device has joined and introduced itself.
+///
+/// Not for the first bundle a device sends after joining. That one is usually
+/// empty — everything it holds came from the device that invited it — and it
+/// is still the only way that device learns this one exists, so it goes
+/// through [`export_bundle`], which always writes one.
+pub async fn export_bundle_if_changed(
+    peer: Option<String>,
+    phrase: String,
+) -> Result<Option<Vec<u8>>, String> {
+    let phrase = checked_phrase(phrase)?;
+    let db = db::locked()?;
+    let Some(peer) = resolve_peer(&db, peer)? else {
+        return Ok(None);
+    };
+    sync_service::export_file_if_changed(&db, &peer, &phrase, now_millis()).map_err(to_message)
+}
+
+/// Where a sync group's bundles wait on a relay, and the right to read them.
+///
+/// Both come from the pairing phrase (`docs/relay.md`), worked out here so
+/// that every device derives them identically; the Dart side only puts them
+/// in URLs and headers. The token is a secret — anybody holding it with the
+/// mailbox can read and delete everything waiting for the group — so it goes
+/// in an `Authorization` header and nowhere else, never a log line.
+pub struct RelayCredentialsDto {
+    /// 32 lowercase hex characters: the path segment after `/v1/`.
+    pub mailbox: String,
+    /// 64 lowercase hex characters: `Authorization: Bearer {token}`, and the
+    /// first message on a watch socket.
+    pub token: String,
+}
+
+/// The relay mailbox and token a pairing phrase names.
+///
+/// Slow on purpose — it is the same Argon2id the bundle key uses — so the
+/// app works it out once per phrase and keeps the answer, rather than once
+/// per request. It touches no database, and needs none open.
+///
+/// Takes only a generated phrase in its canonical spelling — what
+/// [`new_relay_phrase`] and [`normalise_relay_phrase`] return — and refuses
+/// anything else, the user's own spelling of a valid phrase included. That
+/// same string has to seal and open every bundle, and sealing takes a phrase
+/// byte for byte; quietly accepting another spelling here would find the
+/// mailbox and then fail to open what is in it.
+pub async fn relay_credentials(phrase: String) -> Result<RelayCredentialsDto, String> {
+    let credentials = relay::credentials(&phrase).map_err(to_message)?;
+    Ok(RelayCredentialsDto {
+        mailbox: credentials.mailbox,
+        token: credentials.token,
+    })
+}
+
+/// A fresh phrase for a relay: six words drawn at random from the EFF's
+/// large wordlist, joined with hyphens, about 77 bits.
+///
+/// The only way a relay phrase should come into being. On a relay the phrase
+/// alone opens the mailbox — there is no file to hand over as well — so one
+/// a person made up is a mailbox somebody else can find. Shown once on the
+/// device that invites, and typed (or scanned) on the one that joins.
+pub async fn new_relay_phrase() -> String {
+    relay::new_phrase()
+}
+
+/// Whether this could be a generated relay phrase, in any spelling a person
+/// might retype it in: any case, spaces or hyphens between the words.
+///
+/// For live feedback in a text field. Before using what was typed for
+/// anything, put it through [`normalise_relay_phrase`].
+pub async fn is_relay_phrase(phrase: String) -> bool {
+    relay::is_relay_phrase(&phrase)
+}
+
+/// The one spelling of a relay phrase someone retyped, or why it is not one.
+///
+/// Call it once, where the phrase is entered, and use the result for
+/// everything after — the credentials, every bundle sealed or opened, and the
+/// stored setting. A phrase in capitals must open what its lowercase original
+/// sealed, and only the same string does.
+pub async fn normalise_relay_phrase(phrase: String) -> Result<String, String> {
+    relay::normalise_phrase(&phrase).map_err(to_message)
 }
 
 /// Build the sealed file a device with nothing of its own joins from: every
@@ -211,7 +314,7 @@ pub struct LanSyncDto {
 pub async fn lan_sync() -> Result<LanSyncDto, String> {
     let db = db::locked()?;
     let enabled = settings::get(&db, LAN_ENABLED_KEY).map_err(to_message)?;
-    let phrase = settings::get(&db, LAN_PHRASE_KEY).map_err(to_message)?;
+    let phrase = settings::get(&db, PHRASE_KEY).map_err(to_message)?;
     Ok(LanSyncDto {
         // Anything that is not exactly the stored "1" is off, including a row
         // some future version wrote in another shape. Off is the safe reading
@@ -248,14 +351,136 @@ pub async fn set_lan_sync(enabled: bool, phrase: String) -> Result<(), String> {
     }
     let db = db::locked()?;
     settings::set(&db, LAN_ENABLED_KEY, if enabled { "1" } else { "0" }).map_err(to_message)?;
-    settings::set(&db, LAN_PHRASE_KEY, &phrase).map_err(to_message)
+    settings::set(&db, PHRASE_KEY, &phrase).map_err(to_message)
+}
+
+/// Whether this device syncs through a relay, where, and with what phrase.
+pub struct RelaySyncDto {
+    /// Off until somebody turns it on: it sends this device's (sealed)
+    /// changes to a server somebody chose, which is theirs to decide.
+    pub enabled: bool,
+    /// The relay's base URL, without a trailing slash. Empty until set.
+    pub url: String,
+    /// The pairing phrase — the *same* one [`lan_sync`] reports. See
+    /// [`set_relay_sync`] for why there is only one.
+    ///
+    /// Whatever is stored, so it may be a phrase typed for the local network
+    /// that the relay will refuse; [`is_relay_phrase`] says which. Empty
+    /// until a phrase has been set.
+    pub phrase: String,
+}
+
+/// What this device has been told about syncing through a relay.
+pub async fn relay_sync() -> Result<RelaySyncDto, String> {
+    let db = db::locked()?;
+    let enabled = settings::get(&db, RELAY_ENABLED_KEY).map_err(to_message)?;
+    let url = settings::get(&db, RELAY_URL_KEY).map_err(to_message)?;
+    let phrase = settings::get(&db, PHRASE_KEY).map_err(to_message)?;
+    Ok(RelaySyncDto {
+        // Off unless exactly "1", as for the local network: off is the safe
+        // reading of a value this release does not understand.
+        enabled: enabled.as_deref() == Some("1"),
+        url: url.unwrap_or_default(),
+        phrase: phrase.unwrap_or_default(),
+    })
+}
+
+/// Remember whether to sync through a relay, which one, and — when given —
+/// the pairing phrase.
+///
+/// # One phrase per device, shared with the local network
+///
+/// A device belongs to one sync group, and every bundle it writes is sealed
+/// with that group's phrase whichever way it travels: a bundle the laptop
+/// receives over the Wi-Fi and one it pulls from the relay are opened with
+/// the same key, and a peer reached both ways is one peer with one
+/// watermark. Two stored phrases could only ever be equal or wrong. So the
+/// phrase lives under one key, and setting it here changes it for
+/// [`lan_sync`] too. It is stored for the reason [`set_lan_sync`] gives: an
+/// automatic exchange has nobody present to type it.
+///
+/// A phrase given here must be a generated one ([`new_relay_phrase`]), in
+/// any spelling [`normalise_relay_phrase`] accepts; it is stored in canonical
+/// form. That makes the local network's phrase a generated one too, which
+/// costs it nothing. `None` leaves the stored phrase alone, so a settings
+/// screen that only flips the switch or edits the URL cannot wipe the phrase
+/// the local network is using.
+///
+/// Enabling needs both a URL that is plainly a web address and a generated
+/// phrase, given or already stored — a phrase typed for the local network
+/// does not count. Either missing would leave the switch reading as on while
+/// nothing could ever be sent, a failure that only shows as silence.
+pub async fn set_relay_sync(
+    enabled: bool,
+    url: String,
+    phrase: Option<String>,
+) -> Result<(), String> {
+    // Stored in its one spelling, so what is read back is exactly what the
+    // credentials and every bundle key must be derived from.
+    let phrase = phrase
+        .map(|p| relay::normalise_phrase(&p).map_err(to_message))
+        .transpose()?;
+    let url = checked_relay_url(&url, enabled)?;
+    let db = db::locked()?;
+    if enabled && phrase.is_none() {
+        // The stored phrase may be one typed for the local network, which is
+        // fine there and refused here: on a relay the phrase alone opens the
+        // mailbox. Saying so beats switching on something that cannot work.
+        let stored = settings::get(&db, PHRASE_KEY).map_err(to_message)?;
+        if !stored.is_some_and(|p| relay::normalise_phrase(&p).is_ok_and(|c| c == p)) {
+            return Err(
+                "turning on the relay needs a phrase this app generated (new_relay_phrase), \
+                 and the one stored is not one: on a relay the phrase alone opens the \
+                 mailbox, so it has to be one nobody could guess"
+                    .to_string(),
+            );
+        }
+    }
+    // One transaction would be tidier, but each write is a single row and a
+    // half-applied pair is still a valid setting: at worst the switch is off
+    // with the new URL in place.
+    if let Some(phrase) = &phrase {
+        settings::set(&db, PHRASE_KEY, phrase).map_err(to_message)?;
+    }
+    settings::set(&db, RELAY_URL_KEY, &url).map_err(to_message)?;
+    settings::set(&db, RELAY_ENABLED_KEY, if enabled { "1" } else { "0" }).map_err(to_message)
+}
+
+/// A relay URL as it is stored: trimmed, without a trailing slash, and —
+/// when the relay is being switched on — plainly an http(s) address.
+///
+/// Empty is allowed while off, so a person can clear the field. Plain
+/// `http://` is allowed for a relay on the same machine or network during
+/// development; everything that crosses it is sealed regardless, though the
+/// token in the header is not.
+fn checked_relay_url(url: &str, enabled: bool) -> Result<String, String> {
+    let url = url.trim().trim_end_matches('/').to_string();
+    let web = url.starts_with("https://") || url.starts_with("http://");
+    if (enabled || !url.is_empty()) && !web {
+        return Err(
+            "the relay's address has to start with https:// — it is the URL the relay \
+             was deployed at"
+                .to_string(),
+        );
+    }
+    Ok(url)
 }
 
 /// The `app_setting` key holding whether local-network sync is on.
 const LAN_ENABLED_KEY: &str = "sync.lan.enabled";
 
-/// The `app_setting` key holding the pairing phrase for automatic exchanges.
-const LAN_PHRASE_KEY: &str = "sync.lan.phrase";
+/// The `app_setting` key holding the pairing phrase for automatic exchanges,
+/// over the local network and through a relay alike.
+///
+/// Named for the local network because that came first, and kept under that
+/// name so a device that already stored its phrase keeps it.
+const PHRASE_KEY: &str = "sync.lan.phrase";
+
+/// The `app_setting` key holding whether relay sync is on.
+const RELAY_ENABLED_KEY: &str = "sync.relay.enabled";
+
+/// The `app_setting` key holding the relay's base URL.
+const RELAY_URL_KEY: &str = "sync.relay.url";
 
 /// One merge outcome, in the shape a screen can read.
 ///
@@ -337,4 +562,29 @@ fn now_millis() -> u64 {
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
 fn now_millis() -> u64 {
     crate::browser::now_millis()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_relay_url_is_stored_without_its_trailing_slash() {
+        assert_eq!(
+            checked_relay_url(" https://relay.example.dev/ ", true).as_deref(),
+            Ok("https://relay.example.dev")
+        );
+    }
+
+    #[test]
+    fn a_relay_cannot_be_switched_on_without_a_web_address() {
+        assert!(checked_relay_url("", true).is_err());
+        assert!(checked_relay_url("relay.example.dev", true).is_err());
+        assert!(checked_relay_url("ftp://relay.example.dev", false).is_err());
+    }
+
+    #[test]
+    fn the_address_can_be_cleared_while_the_relay_is_off() {
+        assert_eq!(checked_relay_url("  ", false).as_deref(), Ok(""));
+    }
 }

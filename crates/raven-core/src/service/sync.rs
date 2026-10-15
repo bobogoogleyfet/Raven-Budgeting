@@ -28,6 +28,36 @@ pub fn export_file(db: &Db, peer: &str, phrase: &str, now_millis: u64) -> Result
     crypto::seal(&plain, phrase)
 }
 
+/// [`export_file`], or `None` when the bundle would carry no changes.
+///
+/// For a transport that runs on a timer. A file is written because somebody
+/// asked for one, and "I have nothing new" is a fine answer to hand over; a
+/// relay is pushed to every few minutes whether or not anything happened,
+/// and posting an empty bundle each time would fill the peer's inbox with
+/// envelopes it has to fetch, decrypt and delete to learn nothing.
+///
+/// What an empty bundle would have carried is not lost by skipping it. Its
+/// clock reading and acknowledgements ride along on the next bundle that has
+/// something in it, and nothing is marked as sent, so nothing is skipped.
+///
+/// One exchange must not go through here: the first one back from a device
+/// that has just joined. It is usually empty — the joiner holds nothing the
+/// other side did not give it — and it is still the only way the inviting
+/// device learns the joiner exists. Use [`export_file`] for that.
+pub fn export_file_if_changed(
+    db: &Db,
+    peer: &str,
+    phrase: &str,
+    now_millis: u64,
+) -> Result<Option<Vec<u8>>> {
+    let bundle = merge::export(db, peer, now_millis)?;
+    if bundle.is_empty() {
+        return Ok(None);
+    }
+    let plain = bundle::render(&bundle).map_err(|e| CoreError::Invalid(e.to_string()))?;
+    crypto::seal(&plain, phrase).map(Some)
+}
+
 /// Write everything this device holds, sealed with `phrase`, for a device that
 /// will join from it.
 ///

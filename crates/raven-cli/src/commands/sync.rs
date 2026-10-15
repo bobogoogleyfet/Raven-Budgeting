@@ -1,4 +1,5 @@
-//! `raven sync`: exchanging changes with another device through a file.
+//! `raven sync`: exchanging changes with another device through a file, or
+//! through a relay (see [`sync_relay`]).
 
 use std::path::{Path, PathBuf};
 
@@ -10,6 +11,8 @@ use raven_core::service::sync as sync_service;
 use crate::clock::now_millis;
 use crate::database::{ensure_parent_dir, non_empty_env, open_existing};
 use crate::render::plural;
+
+use super::sync_relay;
 
 #[derive(Args)]
 pub(crate) struct SyncArgs {
@@ -31,7 +34,108 @@ enum SyncCommand {
     Import(SyncImportArgs),
     /// Where each peer has got to, and anything waiting for a human.
     Status,
+    /// Send each peer what it has not been sent, through a relay.
+    ///
+    /// A peer with nothing new to hear is skipped rather than sent an empty
+    /// bundle, so this is cheap to run on a timer.
+    Push(RelayArgs),
+    /// Apply everything waiting on a relay for this device.
+    ///
+    /// A bundle that cannot be opened or applied is left on the relay and
+    /// reported, never deleted: its changes are only ever sent once.
+    Pull(RelayArgs),
+    /// Offer this device's books on a relay, for a device about to join.
+    ///
+    /// Replaces any earlier offer. The new device runs `raven sync join` with
+    /// the same relay and the same phrase.
+    ///
+    /// With no phrase given, generates one and prints it: six random words,
+    /// which every device in the group then uses for the relay. A phrase that
+    /// is given has to be one generated this way — on a relay the phrase alone
+    /// opens the mailbox, so one somebody made up is refused.
+    Invite(RelayArgs),
+    /// Join the sync group whose invite is waiting on a relay.
+    ///
+    /// Destructive in the same way joining always is: this device's own
+    /// records are replaced by the inviting device's, so it is refused on a
+    /// device that holds work of its own.
+    Join(RelayArgs),
 }
+
+/// Where the relay is, and the phrase that names this group's mailbox on it.
+#[derive(Args)]
+pub(super) struct RelayArgs {
+    /// The relay's base URL, e.g. `https://raven-relay.example.workers.dev`.
+    ///
+    /// Defaults to `$RAVEN_RELAY`. The relay is the same for every device in
+    /// a group; the phrase is what picks the group's mailbox on it.
+    #[arg(long, value_name = "URL")]
+    relay: Option<String>,
+
+    #[command(flatten)]
+    phrase: PhraseArgs,
+}
+
+impl RelayArgs {
+    /// `--relay`, else the environment, else an error naming both.
+    pub(super) fn url(&self) -> anyhow::Result<String> {
+        let url = match self.relay.as_deref().filter(|u| !u.is_empty()) {
+            Some(url) => url.to_string(),
+            None => non_empty_env(RELAY_ENV)
+                .context(
+                    "no relay was given. Pass --relay URL, or set RAVEN_RELAY in the \
+                     environment.",
+                )?
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("RAVEN_RELAY is not valid UTF-8"))?,
+        };
+        anyhow::ensure!(
+            url.starts_with("https://") || url.starts_with("http://"),
+            "the relay URL has to start with https:// (or http:// for one on this \
+             machine): {url}"
+        );
+        Ok(url.trim_end_matches('/').to_string())
+    }
+
+    /// The relay phrase, in the one spelling every use of it must share.
+    ///
+    /// Stricter than a file's: only a phrase this app generated is accepted,
+    /// because on a relay the phrase alone opens the mailbox (see
+    /// `raven_core::sync::relay`). It is normalised here, once, and the result
+    /// is used both for the relay's credentials and for sealing — a phrase
+    /// retyped in capitals must open what the original sealed.
+    pub(super) fn phrase(&self) -> anyhow::Result<String> {
+        let given = self.phrase.given()?.context(
+            "the relay needs the phrase `raven sync invite` printed on the device that \
+             invited, and none was given. Pass --phrase, or set RAVEN_SYNC_PHRASE in the \
+             environment (better: an argument is visible in `ps` and in your shell history).",
+        )?;
+        relay_phrase(&given)
+    }
+
+    /// [`Self::phrase`], or a newly generated one when none was given, and
+    /// whether it was generated.
+    pub(super) fn phrase_or_new(&self) -> anyhow::Result<(String, bool)> {
+        match self.phrase.given()? {
+            Some(given) => Ok((relay_phrase(&given)?, false)),
+            None => Ok((raven_core::sync::relay::new_phrase(), true)),
+        }
+    }
+}
+
+/// A phrase given for the relay, normalised, or the reason it cannot be one.
+fn relay_phrase(given: &str) -> anyhow::Result<String> {
+    raven_core::sync::relay::normalise_phrase(given).map_err(|e| {
+        anyhow::anyhow!(
+            "{e}.\nA phrase you use for sync files is not enough here: a file also has to be \
+             handed over, and the relay hands it to anyone with the phrase. Leave --phrase and \
+             RAVEN_SYNC_PHRASE unset for `raven sync invite` and it will generate one."
+        )
+    })
+}
+
+/// The environment variable that names the relay.
+const RELAY_ENV: &str = "RAVEN_RELAY";
 
 #[derive(Args)]
 struct SyncExportArgs {
@@ -84,20 +188,27 @@ impl PhraseArgs {
     /// missing phrase into a process that hangs forever with no output, which
     /// is the least debuggable failure available here.
     fn resolve(&self) -> anyhow::Result<String> {
-        if let Some(phrase) = self.phrase.as_deref().filter(|p| !p.is_empty()) {
-            return Ok(phrase.to_string());
-        }
         // Never echoed, here or anywhere else: an error message is the last
         // place a secret should turn up, because errors get pasted into bug
         // reports.
-        let from_env = non_empty_env(SYNC_PHRASE_ENV).context(
+        self.given()?.context(
             "a sync file needs a pairing phrase, and none was given.\n\
                  Pass --phrase, or set RAVEN_SYNC_PHRASE in the environment \
                  (better: an argument is visible in `ps` and in your shell history).\n\
                  It is the same phrase on both devices, and it is what the file is \
                  encrypted with — nothing can read a bundle whose phrase is lost.",
-        )?;
-        from_env.into_string().map_err(|_| {
+        )
+    }
+
+    /// `--phrase`, else the environment, else `None`.
+    fn given(&self) -> anyhow::Result<Option<String>> {
+        if let Some(phrase) = self.phrase.as_deref().filter(|p| !p.is_empty()) {
+            return Ok(Some(phrase.to_string()));
+        }
+        let Some(from_env) = non_empty_env(SYNC_PHRASE_ENV) else {
+            return Ok(None);
+        };
+        from_env.into_string().map(Some).map_err(|_| {
             anyhow::anyhow!(
                 "RAVEN_SYNC_PHRASE is not valid UTF-8; set it to text both devices can type"
             )
@@ -122,6 +233,10 @@ pub(crate) fn run_sync(path: &Path, args: &SyncArgs) -> anyhow::Result<()> {
         SyncCommand::Export(args) => run_sync_export(path, args),
         SyncCommand::Import(args) => run_sync_import(path, args),
         SyncCommand::Status => run_sync_status(path),
+        SyncCommand::Push(args) => sync_relay::run_push(path, args),
+        SyncCommand::Pull(args) => sync_relay::run_pull(path, args),
+        SyncCommand::Invite(args) => sync_relay::run_invite(path, args),
+        SyncCommand::Join(args) => sync_relay::run_join(path, args),
     }
 }
 
@@ -273,6 +388,15 @@ fn run_sync_import(path: &Path, args: &SyncImportArgs) -> anyhow::Result<()> {
         sync_service::import_file(&db, &bytes, &phrase, now_millis()).map_err(explain_import)?;
 
     outln!("read {}", args.file.display());
+    report_applied(&applied);
+    Ok(())
+}
+
+/// What applying one or more bundles did, in full.
+///
+/// Shared with `sync pull`, which applies a relay's bundles one after another
+/// and owes the reader exactly the same account of them.
+pub(super) fn report_applied(applied: &sync_service::Applied) {
     outln!("  applied    {}", applied.applied);
     outln!(
         "  ignored    {}  (this device already had the same or newer)",
@@ -330,7 +454,6 @@ fn run_sync_import(path: &Path, args: &SyncImportArgs) -> anyhow::Result<()> {
         outln!("The kinds above were written by a newer release. Nothing was lost on the device");
         outln!("that sent them — update this one and import the file again.");
     }
-    Ok(())
 }
 
 /// Say what a constraint violation during an import almost always means.
@@ -342,7 +465,7 @@ fn run_sync_import(path: &Path, args: &SyncImportArgs) -> anyhow::Result<()> {
 /// different uuids, so the arriving rows are new things that happen to be
 /// called what the local ones are called. A second device is meant to *start*
 /// from the first one's data rather than seed its own.
-fn explain_import(error: raven_core::CoreError) -> anyhow::Error {
+pub(super) fn explain_import(error: raven_core::CoreError) -> anyhow::Error {
     let collision = matches!(error, raven_core::CoreError::Sqlite(_))
         && error.to_string().contains("UNIQUE constraint failed");
     let error = anyhow::Error::new(error);
@@ -441,7 +564,7 @@ fn read_sync_peers(db: &Db) -> anyhow::Result<Vec<PeerState>> {
 
 /// A file size a person can read at a glance. Bundles run from a few hundred
 /// bytes to a few megabytes.
-fn format_bytes(len: usize) -> String {
+pub(super) fn format_bytes(len: usize) -> String {
     #[allow(clippy::cast_precision_loss)]
     match len {
         0..=1023 => format!("{len} bytes"),

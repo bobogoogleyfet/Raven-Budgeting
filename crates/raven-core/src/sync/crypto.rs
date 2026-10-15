@@ -57,10 +57,21 @@ const KEY: usize = 32;
 /// defence for a secret short enough to say out loud.
 fn key_from(phrase: &str, salt: &[u8]) -> Result<[u8; KEY]> {
     let mut key = [0u8; KEY];
-    Argon2::default()
-        .hash_password_into(phrase.as_bytes(), salt, &mut key)
-        .map_err(|e| CoreError::Invalid(format!("could not derive a key: {e}")))?;
+    stretch(phrase, salt, &mut key)?;
     Ok(key)
+}
+
+/// Run a phrase through Argon2id, filling `out`.
+///
+/// The one place the cost parameters are chosen. The relay's credentials
+/// ([`super::relay::credentials`]) come from here too, and they have to: a
+/// second call site with its own idea of the parameters could drift from this
+/// one, and the devices and the relay would then disagree about which mailbox
+/// a phrase names, with nothing anywhere to say why.
+pub(crate) fn stretch(phrase: &str, salt: &[u8], out: &mut [u8]) -> Result<()> {
+    Argon2::default()
+        .hash_password_into(phrase.as_bytes(), salt, out)
+        .map_err(|e| CoreError::Invalid(format!("could not derive a key: {e}")))
 }
 
 /// Wrap a bundle for the journey.

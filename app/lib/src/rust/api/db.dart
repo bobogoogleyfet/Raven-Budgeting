@@ -7,8 +7,9 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `database_path`, `locked`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Handle`
+// These functions are ignored because they are not marked as `pub`: `database_path`, `locked`, `prepare`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Handle`, `Resolved`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `eq`, `fmt`
 
 /// Open (creating if absent), migrate and seed the database.
 ///
@@ -25,7 +26,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 /// is ignored along with the rules: the database is a name in IndexedDB, and
 /// the returned "path" is that name.
 ///
-/// `demo` is the `PACC_DEMO` build flag, which only Dart can see: it is a
+/// `demo` is the `RAVEN_DEMO` build flag, which only Dart can see: it is a
 /// `--dart-define`, compiled into the Dart snapshot, and this library is built
 /// by Cargo without it. `database_path` says what it changes, and
 /// `browser::database_file` what it changes on the web.
