@@ -65,6 +65,14 @@ typedef RelayPhraseMaker = Future<String> Function();
 typedef RelayPhraseNormaliser = Future<String> Function(String phrase);
 typedef RelayKeyLoader = Future<String?> Function();
 typedef RelayKeySaver = Future<void> Function(String? key);
+typedef RelayDevicesLoader = Future<List<PeerSummary>> Function();
+typedef RelayForgetter = Future<bool> Function({required String device});
+
+/// A device as a person is shown it: the first eight characters of its uuid,
+/// enough to tell a household's devices apart and to match one against the
+/// list on another device.
+String shortDevice(String device) =>
+    device.length > 8 ? device.substring(0, 8) : device;
 
 /// What kind of phrase is stored, without the phrase.
 enum StoredPhrase {
@@ -95,6 +103,9 @@ class RelaySyncState implements SyncArrivals {
     this.problem,
     this.stuck = 0,
     this.halted = false,
+    this.thisDevice,
+    this.devices = const <PeerSummary>[],
+    this.peerProblems = const <String, String>{},
   });
 
   /// The switch, which is not the same as working: see [problem].
@@ -140,6 +151,19 @@ class RelaySyncState implements SyncArrivals {
   /// it waits for somebody to look.
   final bool halted;
 
+  /// This device's own name, so the list of the others can say which one it
+  /// is not. Null until it has been read.
+  final String? thisDevice;
+
+  /// The devices this one syncs with, and when it last heard from and wrote
+  /// to each.
+  final List<PeerSummary> devices;
+
+  /// Devices the relay would not take a bundle for on the last push, each
+  /// with why, by device. One that has stopped syncing fills its inbox and is
+  /// refused; the others are still sent to.
+  final Map<String, String> peerProblems;
+
   bool get configured => address.isNotEmpty;
 
   RelaySyncState copyWith({
@@ -156,6 +180,9 @@ class RelaySyncState implements SyncArrivals {
     bool clearProblem = false,
     int? stuck,
     bool? halted,
+    String? thisDevice,
+    List<PeerSummary>? devices,
+    Map<String, String>? peerProblems,
   }) {
     return RelaySyncState(
       enabled: enabled ?? this.enabled,
@@ -170,6 +197,9 @@ class RelaySyncState implements SyncArrivals {
       problem: clearProblem ? null : (problem ?? this.problem),
       stuck: stuck ?? this.stuck,
       halted: halted ?? this.halted,
+      thisDevice: thisDevice ?? this.thisDevice,
+      devices: devices ?? this.devices,
+      peerProblems: peerProblems ?? this.peerProblems,
     );
   }
 }
@@ -237,6 +267,8 @@ class RelaySync {
     this.normalise = normaliseRelayPhrase,
     this.loadKey = relayClaimKey,
     this.saveKey = saveRelayClaimKey,
+    this.loadDevices = peerSummaries,
+    this.forget = forgetPeer,
     RelayTransportFactory? openTransport,
     this.defaultAddress = builtInRelay,
     this.onPhraseChanged,
@@ -264,6 +296,8 @@ class RelaySync {
   final RelayPhraseNormaliser normalise;
   final RelayKeyLoader loadKey;
   final RelayKeySaver saveKey;
+  final RelayDevicesLoader loadDevices;
+  final RelayForgetter forget;
   final RelayTransportFactory openTransport;
 
   /// The relay used when none has been set on this device.
@@ -329,6 +363,7 @@ class RelaySync {
     try {
       final settings = await loadSettings();
       await _publishSettings(settings);
+      await _refreshDevices();
       if (settings.enabled) _start();
     } catch (error) {
       _publish((s) => s.copyWith(problem: '$error'));
@@ -452,12 +487,17 @@ class RelaySync {
       // is usually empty. It is the only way the device that invited learns
       // this one exists. The core writes it for a peer never yet delivered
       // to, and keeps writing it until one has gone, so [_push] sends it.
+      String? missed;
       try {
-        await _push(phrase, transport);
+        missed = (await _push(phrase, transport)).values.firstOrNull;
       } catch (error) {
-        note = 'Joined, but could not yet introduce this device to the one '
-            'that invited it ($error). It is sent again with the next sync.';
+        missed = '$error';
       }
+      if (missed != null) {
+        note = 'Joined, but could not yet introduce this device to the one '
+            'that invited it ($missed). It is sent again with the next sync.';
+      }
+      await _refreshDevices();
       _report(applied: applied.applied > 0 ? applied : null);
       _start();
       return RelayJoined(applied: applied, note: note);
@@ -559,6 +599,29 @@ class RelaySync {
   /// while it ran, is done.
   Future<void> syncNow() => _request(push: true, pull: true);
 
+  /// Stop syncing with [device] — one that was lost, sold or reset — and
+  /// forget what was recorded about it, then sync.
+  ///
+  /// Nothing on that device is touched, and what it contributed here stays.
+  /// It is not shut out: still holding the phrase, it can join again, or
+  /// simply send, which records it afresh. The sync afterwards brings the
+  /// list and anything said about that device up to date.
+  Future<void> forgetDevice(String device) async {
+    await _exclusive(() async {
+      await forget(device: device);
+      _publish(
+        (s) => s.copyWith(
+          peerProblems: Map<String, String>.unmodifiable(
+            Map<String, String>.of(s.peerProblems)..remove(device),
+          ),
+        ),
+      );
+      _publishProblem();
+      await _refreshDevices();
+    });
+    unawaited(_request(push: true, pull: true));
+  }
+
   Future<void> dispose() async {
     _stop();
     _disposed = true;
@@ -657,8 +720,9 @@ class RelaySync {
     } catch (error) {
       _pushProblem = '$error';
     }
+    await _refreshDevices();
     if (_state.value.halted) return;
-    final problem = _pushProblem ?? _pullProblem;
+    final problem = _problemNow();
     _publish(
       (s) => s.copyWith(
         lastSyncAt: (reached && _pushProblem == null) || (!pull && problem == null)
@@ -675,6 +739,31 @@ class RelaySync {
   /// so a pull that worked does not hide a push that did not.
   String? _pushProblem;
   String? _pullProblem;
+
+  /// The one sentence the section leads with: the push's or the pull's
+  /// problem, else what is wrong with particular devices.
+  String? _problemNow() {
+    final peers = _state.value.peerProblems.values;
+    return _pushProblem ?? _pullProblem ?? (peers.isEmpty ? null : peers.join(' '));
+  }
+
+  void _publishProblem() {
+    if (_state.value.halted) return;
+    final problem = _problemNow();
+    _publish((s) => s.copyWith(problem: problem, clearProblem: problem == null));
+  }
+
+  /// Read the list of devices again. Not worth a problem of its own if it
+  /// fails: the list keeps what it last showed.
+  Future<void> _refreshDevices() async {
+    try {
+      final me = (await loadStatus()).thisDevice;
+      final devices = await loadDevices();
+      _publish((s) => s.copyWith(thisDevice: me, devices: devices));
+    } catch (_) {
+      // Shown as it was.
+    }
+  }
 
   /// Run one half of a sync, returning what went wrong with it, if anything.
   Future<String?> _attempt(Future<Object?> Function() half) async {
@@ -697,18 +786,76 @@ class RelaySync {
   /// and an acknowledgement owed to a peer that has sent changes, at most
   /// once a day. Nothing else goes: this runs on a timer, and an empty
   /// envelope every five minutes is an inbox full of nothing.
-  Future<void> _push(String phrase, RelayTransport transport) async {
+  ///
+  /// A peer the relay will not take a bundle for — most often a device that
+  /// stopped syncing, whose inbox has filled — does not hold up the others:
+  /// why is kept against that peer ([RelaySyncState.peerProblems]) and the
+  /// next is tried, its own bundle left unmarked so it goes again later. A
+  /// failure of the relay as a whole — unreachable, the token refused, a
+  /// redirect — stops the push, since every other peer would meet it too.
+  ///
+  /// Returns the peers it could not deliver to, each with why.
+  Future<Map<String, String>> _push(String phrase, RelayTransport transport) async {
     final status = await loadStatus();
-    for (final peer in status.peers) {
-      final bytes = await exportIfChanged(peer: peer, phrase: phrase);
-      if (bytes == null) continue;
-      await transport.postBundle(to: peer, from: status.thisDevice, bytes: bytes);
-      // Only now: a bundle the relay has accepted is somewhere the peer can
-      // read it, which is exactly what delivered means. Marked before the
-      // next peer's is built, so a failure part-way costs only the peers not
-      // yet reached.
-      await markSent(peer: peer, phrase: phrase, bytes: bytes);
+    final failed = <String, String>{};
+    // What was said about a peer stands until it is delivered to, or gone.
+    final problems = <String, String>{
+      for (final entry in _state.value.peerProblems.entries)
+        if (status.peers.contains(entry.key)) entry.key: entry.value,
+    };
+    try {
+      for (final peer in status.peers) {
+        final bytes = await exportIfChanged(peer: peer, phrase: phrase);
+        if (bytes == null) continue;
+        try {
+          await transport.postBundle(to: peer, from: status.thisDevice, bytes: bytes);
+        } on RelayException catch (error) {
+          if (!_aboutOnePeer(error)) rethrow;
+          failed[peer] = _peerProblem(peer, error);
+          continue;
+        }
+        // Only now: a bundle the relay has accepted is somewhere the peer can
+        // read it, which is exactly what delivered means. Marked before the
+        // next peer's is built, so a failure part-way costs only the peers not
+        // yet reached.
+        await markSent(peer: peer, phrase: phrase, bytes: bytes);
+        problems.remove(peer);
+      }
+    } finally {
+      problems.addAll(failed);
+      _publish(
+        (s) => s.copyWith(peerProblems: Map<String, String>.unmodifiable(problems)),
+      );
     }
+    return failed;
+  }
+
+  /// Whether a refused post is about the one peer it was for, so the next
+  /// peer is still worth trying: its inbox full (429), its bundle too big
+  /// (413) or refused (400), or the relay failing on it (5xx, a full mailbox
+  /// among them).
+  static bool _aboutOnePeer(RelayException error) {
+    final status = error.status;
+    if (status == null) return false;
+    return status == 400 ||
+        status == 413 ||
+        status == 429 ||
+        (status >= 500 && status < 600);
+  }
+
+  /// What to say about a peer the relay would not take a bundle for.
+  static String _peerProblem(String peer, RelayException error) {
+    final name = '‘${shortDevice(peer)}’';
+    return switch (error.status) {
+      429 => 'The device $name has as many bundles waiting on the relay as it '
+          'will hold, so no more can be left for it — it may no longer be '
+          'syncing. What it has not been sent waits here and goes once it '
+          'catches up. If it was lost, sold or reset, you can forget it in '
+          'Settings, under Online → Devices.',
+      413 => 'The bundle for the device $name is larger than the relay '
+          'accepts (16 MiB), so it was not sent (413).',
+      _ => 'Could not leave a bundle for the device $name. ${error.message}',
+    };
   }
 
   /// Everything waiting for this device, oldest first: fetched, applied, and

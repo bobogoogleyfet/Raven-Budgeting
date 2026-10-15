@@ -98,6 +98,78 @@ void main() {
     await bench.sync.dispose();
   });
 
+  test('one device whose inbox is full does not hold up the others', () async {
+    const stale = '3f2a7c1e-aaaa-4bbb-8ccc-000000000001';
+    final bench = RelayBench(peers: [stale, 'phone-0001'])
+      ..changed = Uint8List.fromList([5]);
+    bench.relay.refuseFor[stale] = 429;
+    await bench.sync.load();
+    await settle();
+
+    expect(bench.relay.log, containsAllInOrder(['POST $stale', 'POST phone-0001']));
+    expect(bench.core, contains('mark phone-0001'));
+    expect(bench.core, isNot(contains('mark $stale')),
+        reason: 'refused, so not delivered, so sent again later');
+    final state = bench.sync.state.value;
+    expect(state.peerProblems.keys, [stale]);
+    expect(state.peerProblems[stale], contains('‘3f2a7c1e’'));
+    expect(state.peerProblems[stale], contains('may no longer be syncing'));
+    expect(state.peerProblems[stale], contains('forget it'));
+    expect(state.problem, state.peerProblems[stale]);
+    expect(state.lastSyncAt, isNotNull,
+        reason: 'the sync itself worked, for every other device');
+
+    // It catches up, and the relay takes its bundles again.
+    bench.relay.refuseFor.clear();
+    await bench.sync.syncNow();
+    expect(bench.core, contains('mark $stale'));
+    expect(bench.sync.state.value.peerProblems, isEmpty);
+    expect(bench.sync.state.value.problem, isNull);
+    await bench.sync.dispose();
+  });
+
+  test('a relay that cannot be reached stops the push rather than trying '
+      'every peer', () async {
+    final bench = RelayBench(peers: ['phone-0001', 'phone-0002'])
+      ..changed = Uint8List.fromList([5]);
+    bench.relay.failPosts = 1;
+    bench.relay.failPostsWith = 404;
+    await bench.sync.load();
+    await settle();
+
+    expect(bench.relay.log.where((l) => l.startsWith('POST')), ['POST phone-0001'],
+        reason: 'the first answer was about the relay, not about that device');
+    expect(bench.sync.state.value.peerProblems, isEmpty);
+    expect(bench.sync.state.value.problem, contains('404'));
+    await bench.sync.dispose();
+  });
+
+  test('forgetting a device drops it and what was said about it, and syncs',
+      () async {
+    const stale = '3f2a7c1e-aaaa-4bbb-8ccc-000000000001';
+    final bench = RelayBench(peers: [stale, 'phone-0001'])
+      ..changed = Uint8List.fromList([5]);
+    bench.relay.refuseFor[stale] = 429;
+    await bench.sync.load();
+    await settle();
+    expect(bench.sync.state.value.devices.map((d) => d.device), [stale, 'phone-0001']);
+    expect(bench.sync.state.value.thisDevice, 'laptop-0001');
+    expect(bench.sync.state.value.problem, isNotNull);
+
+    bench.relay.log.clear();
+    await bench.sync.forgetDevice(stale);
+    await settle();
+
+    expect(bench.core, contains('forget $stale'));
+    final state = bench.sync.state.value;
+    expect(state.devices.map((d) => d.device), ['phone-0001']);
+    expect(state.peerProblems, isEmpty);
+    expect(state.problem, isNull);
+    expect(bench.relay.log, contains('LIST laptop-0001'), reason: 'it synced');
+    expect(bench.relay.log, isNot(contains('POST $stale')));
+    await bench.sync.dispose();
+  });
+
   test('a pull fetches, imports and deletes each bundle, oldest first', () async {
     final bench = RelayBench();
     final first = bench.relay.add('laptop-0001', 'phone-0001', [1]);

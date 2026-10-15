@@ -304,6 +304,17 @@ class RelayBench {
     },
     loadKey: () async => key,
     saveKey: (k) async => key = k,
+    loadDevices: () async => <PeerSummary>[
+      for (final p in peers)
+        PeerSummary(device: p, lastReceived: receivedAt[p], lastSent: sentAt[p]),
+    ],
+    forget: ({required String device}) async {
+      core.add('forget $device');
+      final known = peers.contains(device);
+      peers = List<String>.of(peers)..remove(device);
+      sentAt.remove(device);
+      return known;
+    },
     openTransport: (uri, c) {
       credentials.add(c);
       return relay;
