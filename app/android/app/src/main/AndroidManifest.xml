@@ -2,7 +2,9 @@
     <!-- Sockets. Sync over Wi-Fi is device-to-device on the local subnet and
          never talks to a server, but Android gates every socket — LAN or not —
          behind INTERNET, so this is what a UDP broadcast and a TCP connection
-         to the laptop in the next room both need. ACCESS_NETWORK_STATE is what
+         to the laptop in the next room both need. Online sync needs it too, to
+         reach the relay the books' owner runs (docs/relay.md), and so does
+         the quarterly download of the tax rates. ACCESS_NETWORK_STATE is what
          lets the app tell "no Wi-Fi" from "nothing answered", which is the
          difference between a normal state and something worth reporting. -->
     <uses-permission android:name="android.permission.INTERNET"/>
