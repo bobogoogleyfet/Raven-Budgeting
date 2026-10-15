@@ -28,6 +28,10 @@ class FakeRelay implements RelayTransport {
   /// Failures to hand out, one per request of that kind, before succeeding.
   int failPosts = 0;
   int? failPostsWith;
+
+  /// Devices whose posts the relay refuses, with the status it answers —
+  /// 429 for an inbox that is full — until taken out of here.
+  final Map<String, int> refuseFor = <String, int>{};
   int? inboxStatus;
   int? getInviteStatus;
 
@@ -56,6 +60,13 @@ class FakeRelay implements RelayTransport {
     required Uint8List bytes,
   }) async {
     log.add('POST $to');
+    final refused = refuseFor[to];
+    if (refused != null) {
+      throw RelayException(
+        relayStatusMessage(refused, 'a bundle', 'relay'),
+        status: refused,
+      );
+    }
     if (failPosts > 0) {
       failPosts--;
       throw RelayException(
@@ -200,8 +211,21 @@ class RelayBench {
   String? key;
   final String defaultAddress;
 
-  /// What exportIfChanged hands back: null is "nothing new".
+  /// What exportIfChanged hands back when there are changes: null is
+  /// "nothing new".
   Uint8List? changed;
+
+  /// The fake core's clock, for the once-a-day acknowledgement.
+  DateTime now = DateTime(2026, 10, 1, 12);
+
+  /// Peers that have sent changes this device has not yet acknowledged.
+  final Set<String> ackOwed = <String>{};
+
+  /// When each peer was last handed a bundle.
+  final Map<String, DateTime> sentAt = <String, DateTime>{};
+
+  /// When a bundle from each peer was last applied.
+  final Map<String, DateTime> receivedAt = <String, DateTime>{};
 
   /// Bundles that will not open, by their first byte.
   final Set<int> unreadable = <int>{};
@@ -225,7 +249,6 @@ class RelayBench {
     },
     loadStatus: () async =>
         SyncStatus(thisDevice: 'laptop-0001', peers: peers, openConflicts: 0),
-    loadOwed: () async => List<String>.of(owed),
     credentialsFor: (p) async {
       if (p != phrase && !p.startsWith('generated')) {
         throw Exception('not canonical');
@@ -235,13 +258,19 @@ class RelayBench {
         token: 'feedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedface',
       );
     },
-    export: ({String? peer, required String phrase}) async {
-      core.add('export $peer');
-      return Uint8List.fromList([9, 9]);
-    },
+    // The core's rule (merge::export_if_due): changes; else the
+    // introduction to a peer never delivered to; else an acknowledgement
+    // owed, once nothing has gone to that peer for a day.
     exportIfChanged: ({String? peer, required String phrase}) async {
       core.add('exportIfChanged $peer');
-      return changed;
+      if (changed != null) return changed;
+      if (owed.contains(peer)) return Uint8List.fromList([9, 9]);
+      final last = sentAt[peer];
+      if (ackOwed.contains(peer) &&
+          (last == null || now.difference(last) >= const Duration(days: 1))) {
+        return Uint8List.fromList([8, 8]);
+      }
+      return null;
     },
     exportWhole: ({required String phrase}) async {
       core.add('exportWhole');
@@ -250,6 +279,8 @@ class RelayBench {
     markSent: ({String? peer, required String phrase, required Uint8List bytes}) async {
       core.add('mark $peer');
       owed.remove(peer);
+      ackOwed.remove(peer);
+      sentAt[peer!] = now;
     },
     merge: ({required Uint8List bytes, required String phrase}) async {
       core.add('import ${bytes.first}');

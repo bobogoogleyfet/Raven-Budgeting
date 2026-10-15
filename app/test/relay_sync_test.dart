@@ -48,26 +48,53 @@ void main() {
       'through', () async {
     // The introduction. It is usually empty, and it is the only way the
     // device that invited learns this one exists, so a lost one is retried.
+    // The core's timed export writes it; nothing else is asked.
     final bench = RelayBench(owed: ['phone-0001'])
       ..relay.failPosts = 1;
     await bench.sync.load();
     await settle();
 
-    expect(bench.core, contains('export phone-0001'));
+    expect(bench.relay.log, contains('POST phone-0001'));
     expect(bench.core, isNot(contains('mark phone-0001')),
         reason: 'the relay refused it, so it was not delivered');
     expect(bench.sync.state.value.problem, isNotNull);
 
     bench.core.clear();
+    bench.relay.log.clear();
     await bench.sync.syncNow();
-    expect(bench.core, containsAllInOrder(['export phone-0001', 'mark phone-0001']));
+    expect(bench.relay.log, contains('POST phone-0001'));
+    expect(bench.core, containsAllInOrder(['exportIfChanged phone-0001', 'mark phone-0001']));
 
-    bench.core.clear();
+    bench.relay.log.clear();
     await bench.sync.syncNow();
-    expect(bench.core, contains('exportIfChanged phone-0001'),
+    expect(bench.relay.log.where((l) => l.startsWith('POST')), isEmpty,
         reason: 'delivered once, it is an ordinary peer from now on');
-    expect(bench.core, isNot(contains('export phone-0001')));
     expect(bench.sync.state.value.problem, isNull);
+    await bench.sync.dispose();
+  });
+
+  test('an acknowledgement with nothing else in it goes at most once a day',
+      () async {
+    // A device that never edits still has to say what it has received, or a
+    // bundle lost on the way to it would never be noticed.
+    final bench = RelayBench();
+    bench.ackOwed.add('phone-0001');
+    bench.sentAt['phone-0001'] = bench.now.subtract(const Duration(days: 2));
+    await bench.sync.load();
+    await settle();
+    expect(bench.relay.log.where((l) => l == 'POST phone-0001').length, 1);
+    expect(bench.core, contains('mark phone-0001'));
+
+    // More arrives from that peer within the day: owed again, but not yet.
+    bench.ackOwed.add('phone-0001');
+    bench.now = bench.now.add(const Duration(hours: 23));
+    bench.relay.log.clear();
+    await bench.sync.syncNow();
+    expect(bench.relay.log.where((l) => l.startsWith('POST')), isEmpty);
+
+    bench.now = bench.now.add(const Duration(hours: 1));
+    await bench.sync.syncNow();
+    expect(bench.relay.log.where((l) => l == 'POST phone-0001').length, 1);
     await bench.sync.dispose();
   });
 
@@ -269,7 +296,10 @@ void main() {
       bench.relay.log,
       containsAllInOrder(['GET invite', 'DELETE invite', 'POST tablet-0001']),
     );
-    expect(bench.core, containsAllInOrder(['join', 'export tablet-0001', 'mark tablet-0001']));
+    expect(
+      bench.core,
+      containsAllInOrder(['join', 'exportIfChanged tablet-0001', 'mark tablet-0001']),
+    );
     expect(bench.storedPhrase, phrase, reason: 'stored in its one spelling');
     expect(bench.relay.claimKeySeen, isNull, reason: 'a joiner never claims');
     await settle();

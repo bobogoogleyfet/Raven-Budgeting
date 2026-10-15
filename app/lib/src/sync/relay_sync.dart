@@ -45,12 +45,7 @@ typedef RelaySettingsSaver = Future<void> Function({
   String? phrase,
 });
 typedef RelayStatusLoader = Future<SyncStatus> Function();
-typedef RelayPeersLoader = Future<List<String>> Function();
 typedef RelayCredentialsLoader = Future<RelayCredentials> Function(String phrase);
-typedef RelayExporter = Future<Uint8List> Function({
-  String? peer,
-  required String phrase,
-});
 typedef RelayMaybeExporter = Future<Uint8List?> Function({
   String? peer,
   required String phrase,
@@ -231,9 +226,7 @@ class RelaySync {
     this.loadSettings = relaySettings,
     this.saveSettings = saveRelaySettings,
     this.loadStatus = syncStatus,
-    this.loadOwed = peersNeverSentTo,
     this.credentialsFor = relayCredentials,
-    this.export = exportBundle,
     this.exportIfChanged = exportBundleIfChanged,
     this.exportWhole = exportForNewDevice,
     this.markSent = markDelivered,
@@ -260,9 +253,7 @@ class RelaySync {
   final RelaySettingsLoader loadSettings;
   final RelaySettingsSaver saveSettings;
   final RelayStatusLoader loadStatus;
-  final RelayPeersLoader loadOwed;
   final RelayCredentialsLoader credentialsFor;
-  final RelayExporter export;
   final RelayMaybeExporter exportIfChanged;
   final RelayWholeExporter exportWhole;
   final RelayMarker markSent;
@@ -459,8 +450,8 @@ class RelaySync {
 
       // The introduction: this device's first bundle back, sent though it
       // is usually empty. It is the only way the device that invited learns
-      // this one exists. [_push] sends it unconditionally, because the core
-      // lists the inviter as never sent to until it has gone.
+      // this one exists. The core writes it for a peer never yet delivered
+      // to, and keeps writing it until one has gone, so [_push] sends it.
       try {
         await _push(phrase, transport);
       } catch (error) {
@@ -698,20 +689,18 @@ class RelaySync {
     }
   }
 
-  /// For each peer, what it has not been sent; posted, then marked.
+  /// For each peer, whatever is worth sending it; posted, then marked.
   ///
-  /// A peer with nothing new is skipped — this runs on a timer, and an empty
-  /// envelope every five minutes is an inbox full of nothing — except one this
-  /// device has never delivered to: that bundle is the introduction, and it
-  /// goes whether or not it carries anything, until one has.
+  /// The core decides what is worth it ([exportIfChanged]): changes; the
+  /// introduction to a peer never yet delivered to — how a device that has
+  /// just joined is first heard of — written again until one gets through;
+  /// and an acknowledgement owed to a peer that has sent changes, at most
+  /// once a day. Nothing else goes: this runs on a timer, and an empty
+  /// envelope every five minutes is an inbox full of nothing.
   Future<void> _push(String phrase, RelayTransport transport) async {
     final status = await loadStatus();
-    if (status.peers.isEmpty) return;
-    final owed = await loadOwed();
     for (final peer in status.peers) {
-      final bytes = owed.contains(peer)
-          ? await export(peer: peer, phrase: phrase)
-          : await exportIfChanged(peer: peer, phrase: phrase);
+      final bytes = await exportIfChanged(peer: peer, phrase: phrase);
       if (bytes == null) continue;
       await transport.postBundle(to: peer, from: status.thisDevice, bytes: bytes);
       // Only now: a bundle the relay has accepted is somewhere the peer can

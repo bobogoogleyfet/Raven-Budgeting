@@ -1006,13 +1006,6 @@ Future<Uint8List?> exportBundleIfChanged({
 }) =>
     rust_sync.exportBundleIfChanged(peer: peer, phrase: phrase);
 
-/// The peers this device has never delivered a bundle to — usually none.
-///
-/// A device that has just joined has the one it joined here until its first
-/// bundle back has reached it. That bundle is what introduces it, so it is
-/// sent even when it is empty, and sent again if it was lost.
-Future<List<String>> peersNeverSentTo() => rust_sync.peersNeverSentTo();
-
 /// One device this one syncs with, as a list of devices shows it.
 class PeerSummary {
   const PeerSummary({required this.device, this.lastReceived, this.lastSent});
