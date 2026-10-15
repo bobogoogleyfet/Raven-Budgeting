@@ -988,12 +988,18 @@ Future<void> saveLanSettings({
 }) =>
     rust_sync.setLanSync(enabled: enabled, phrase: phrase);
 
-/// [exportBundle], or null when the bundle would carry nothing.
+/// [exportBundle], or null when the bundle is not worth sending.
 ///
 /// For a push that runs on a timer: posting an empty bundle every few minutes
 /// would fill the peer's inbox with envelopes it has to fetch, open and delete
 /// to learn nothing. Nothing is marked as sent when this returns null, so
 /// nothing is skipped.
+///
+/// An empty bundle is still written when it is the point, and the core
+/// decides when: the introduction to a peer never yet delivered to — the
+/// first bundle back from a device that has just joined, sent again until it
+/// gets through — and an acknowledgement owed to a peer that has sent changes,
+/// at most once a day (`docs/relay.md`, *Acknowledgement-only bundles*).
 Future<Uint8List?> exportBundleIfChanged({
   String? peer,
   required String phrase,
@@ -1006,6 +1012,47 @@ Future<Uint8List?> exportBundleIfChanged({
 /// bundle back has reached it. That bundle is what introduces it, so it is
 /// sent even when it is empty, and sent again if it was lost.
 Future<List<String>> peersNeverSentTo() => rust_sync.peersNeverSentTo();
+
+/// One device this one syncs with, as a list of devices shows it.
+class PeerSummary {
+  const PeerSummary({required this.device, this.lastReceived, this.lastSent});
+
+  /// Its name within the sync group: the uuid it minted for itself.
+  final String device;
+
+  /// When a bundle from it was last applied here. Null if never, or not since
+  /// this release began recording it.
+  final DateTime? lastReceived;
+
+  /// When this device last handed it a bundle. Null likewise.
+  final DateTime? lastSent;
+}
+
+/// Every device this one syncs with, and when it last heard from and wrote to
+/// each: for a list where a device that has gone quiet can be seen, and
+/// forgotten.
+Future<List<PeerSummary>> peerSummaries() async {
+  DateTime? at(int? millis) =>
+      millis == null ? null : DateTime.fromMillisecondsSinceEpoch(millis);
+  final peers = await rust_sync.peerSummaries();
+  return <PeerSummary>[
+    for (final peer in peers)
+      PeerSummary(
+        device: peer.device,
+        lastReceived: at(peer.lastReceivedMillis),
+        lastSent: at(peer.lastSentMillis),
+      ),
+  ];
+}
+
+/// Stop syncing with a device — one that was lost, sold or reset — and forget
+/// what was recorded about it. Nothing more is sent to it, and nothing on it
+/// is touched; what it already contributed here stays. A device that still
+/// holds the phrase can come back by joining again, or simply by sending.
+///
+/// False when no such device was known, which is not an error.
+Future<bool> forgetPeer({required String device}) =>
+    rust_sync.forgetPeer(device: device);
 
 /// Whether this device syncs through a relay, where, and with what phrase.
 ///
