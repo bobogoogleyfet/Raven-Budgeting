@@ -35,7 +35,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::db::Db;
-use crate::domain::budget_calc::{BudgetLine, FundedStatus, funded_balance};
+use crate::domain::budget_calc::{BudgetLine, FundedStatus, funded_balance, funded_by_spending};
 use crate::error::Result;
 use crate::ids::{BudgetLineId, CategoryId};
 use crate::money::Money;
@@ -152,9 +152,17 @@ pub fn budget_status(db: &Db, as_of: YearMonth) -> Result<Vec<CategoryBudgetStat
             let contributed_this_month = saved.get(&as_of).copied();
             let spent_this_month = spent.get(&as_of).copied().unwrap_or(Money::ZERO);
             let line = by_category.get(&category.id).cloned();
-            let status = line
-                .as_ref()
-                .map(|line| funded_balance(line, &saved, &spent, &adjusted, as_of));
+            // A bill — a group of money owed — is paid from its expenses even
+            // when it comes due yearly: each month's set-aside is filed as an
+            // expense under it. Anything else that runs longer than a month is
+            // a sinking fund, funded by what is recorded as saved.
+            let status = line.as_ref().map(|line| {
+                if category.group_is_obligation {
+                    funded_by_spending(line, &spent, &adjusted, as_of)
+                } else {
+                    funded_balance(line, &saved, &spent, &adjusted, as_of)
+                }
+            });
 
             CategoryBudgetStatus {
                 category_id: category.id,
@@ -236,9 +244,14 @@ pub fn budget_status_for(
         contributed_this_month: saved.get(&as_of).copied(),
         group_is_obligation: category.group_is_obligation,
         spent_this_month: spent.get(&as_of).copied().unwrap_or(Money::ZERO),
-        status: line
-            .as_ref()
-            .map(|line| funded_balance(line, &saved, &spent, &adjusted, as_of)),
+        // The same rule as `budget_status`: a bill is paid from its expenses.
+        status: line.as_ref().map(|line| {
+            if category.group_is_obligation {
+                funded_by_spending(line, &spent, &adjusted, as_of)
+            } else {
+                funded_balance(line, &saved, &spent, &adjusted, as_of)
+            }
+        }),
         line,
     })
 }
@@ -353,6 +366,27 @@ pub fn set_budget(db: &Db, rec: &BudgetLineRecord) -> Result<Superseded> {
     budgets::supersede(db, rec)
 }
 
+/// Change a category's budget amount from `from` onward, keeping its period
+/// and carry-over. See [`budgets::change_amount_from`].
+pub fn change_budget_amount(
+    db: &Db,
+    category_id: CategoryId,
+    from: YearMonth,
+    amount: Money,
+) -> Result<Superseded> {
+    budgets::change_amount_from(db, category_id, from, amount)
+}
+
+/// Set a category's budget for one month only. See [`budgets::set_for_month`].
+pub fn set_budget_for_month(
+    db: &Db,
+    category_id: CategoryId,
+    month: YearMonth,
+    amount: Money,
+) -> Result<BudgetLineId> {
+    budgets::set_for_month(db, category_id, month, amount)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -457,7 +491,9 @@ mod tests {
         // the question from "where does this arithmetic land" to "did anybody
         // ever pay in", which is pinned elsewhere.
         let db = seeded();
-        let insurance = category(&db, "Car Insurance");
+        // A sinking fund, so not a bill: a bill's group is paid from its
+        // expenses (see `funded_by_spending`), which is a different measure.
+        let insurance = category(&db, "Car Repair");
         budget(&db, insurance, Period::Yearly, 1_200, true);
         fund_on_plan(&db, insurance, ym(2026, 8));
         spend(&db, insurance, "2026-03-14", Money::from_dollars(1_200));
@@ -583,7 +619,9 @@ mod tests {
     #[test]
     fn the_screen_agrees_with_the_single_category_view() {
         let db = seeded();
-        let insurance = category(&db, "Car Insurance");
+        // A sinking fund, so not a bill: a bill's group is paid from its
+        // expenses (see `funded_by_spending`), which is a different measure.
+        let insurance = category(&db, "Car Repair");
         budget(&db, insurance, Period::Yearly, 1_200, true);
         // Funded on plan, so the balance the two views must agree on is a real
         // one — $800 banked, $1,200 paid out, $60 adjusted in.

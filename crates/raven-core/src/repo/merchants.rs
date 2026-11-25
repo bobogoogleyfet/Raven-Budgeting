@@ -205,6 +205,53 @@ pub fn touch(db: &Db, id: MerchantId, when: &str) -> Result<()> {
     Ok(())
 }
 
+/// Take a store out of the picker and the recent-store buttons.
+///
+/// Archived, not deleted: its receipts still name it, and a report over last
+/// year must still be able to say where the money went. Its name is free
+/// again — typing it on a new receipt makes a fresh store rather than bringing
+/// this one back, because the live-name index only covers live stores.
+///
+/// `when` is passed in for the same reason as [`touch`]: core never reads the
+/// clock.
+pub fn archive(db: &Db, id: MerchantId, when: &str) -> Result<()> {
+    let changed = db.conn().execute(
+        "UPDATE merchant
+            SET archived_at = ?2,
+                updated_at  = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+          WHERE id = ?1 AND archived_at IS NULL",
+        params![id, when],
+    )?;
+    if changed == 0 {
+        return Err(CoreError::NotFound(format!("merchant {id}")));
+    }
+    Ok(())
+}
+
+/// How many live expenses each live store has, by store, alphabetically.
+///
+/// For a list of stores to tidy: one typed by mistake shows up as the store
+/// with the single expense nobody remembers.
+pub fn with_expense_counts(db: &Db) -> Result<Vec<(Merchant, u32)>> {
+    let sql = format!(
+        "{SELECT_MERCHANT} WHERE archived_at IS NULL ORDER BY name COLLATE NOCASE"
+    );
+    let mut stmt = db.conn().prepare(&sql)?;
+    let merchants = stmt
+        .query_map([], map_merchant)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut count = db.conn().prepare(
+        "SELECT COUNT(*) FROM txn WHERE merchant_id = ?1 AND archived_at IS NULL",
+    )?;
+    merchants
+        .into_iter()
+        .map(|m| {
+            let n: u32 = count.query_row(params![m.id], |row| row.get(0))?;
+            Ok((m, n))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

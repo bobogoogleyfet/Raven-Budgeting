@@ -248,3 +248,89 @@ fn a_single_row_receipt_teaches_the_store_its_category() {
     assert_eq!(target.last_used_at.as_deref(), Some(NOW));
     assert_clean(&db);
 }
+
+#[test]
+fn usage_counts_receipts_at_the_store_and_everywhere() {
+    use raven_core::repo::{categories, merchants};
+
+    let db = seeded_db();
+    with_rate(&db, RATE);
+    let save = |merchant: &str, rows: &[(&str, i64)]| {
+        let mut d = draft(&db, rows);
+        d.merchant = Some(merchant.to_string());
+        save_subtotals(&db, &d, NOW).expect("save");
+    };
+    save("Costco", &[("Groceries", 5_000), ("Household", 1_200)]);
+    save("Costco", &[("Groceries", 3_000)]);
+    save("Chevron", &[("Gas", 4_000)]);
+    save("Chevron", &[("Groceries", 300)]);
+
+    let costco = merchants::find_by_name(&db, "Costco")
+        .expect("find")
+        .expect("saved")
+        .id;
+    let count = |usage: &[categories::CategoryUsage], name: &str| {
+        let id = cat(&db, name);
+        usage
+            .iter()
+            .find(|u| u.category_id == id)
+            .map(|u| (u.at_merchant, u.overall))
+    };
+
+    let at_costco = categories::usage(&db, Some(costco)).expect("usage");
+    // Receipts, not splits: Groceries is on both Costco runs and one Chevron.
+    assert_eq!(count(&at_costco, "Groceries"), Some((2, 3)));
+    assert_eq!(count(&at_costco, "Household"), Some((1, 1)));
+    assert_eq!(count(&at_costco, "Gas"), Some((0, 1)));
+
+    // No store named: nothing is "at this store", the overall counts stand.
+    let anywhere = categories::usage(&db, None).expect("usage");
+    assert_eq!(count(&anywhere, "Groceries"), Some((0, 3)));
+    // Never used, never listed.
+    assert_eq!(count(&anywhere, "Restaurants"), None);
+}
+
+#[test]
+fn a_store_typed_by_mistake_can_be_removed_and_its_receipts_keep_it() {
+    use raven_core::repo::merchants;
+
+    let db = seeded_db();
+    with_rate(&db, RATE);
+    let save = |merchant: &str| {
+        let mut d = draft(&db, &[("Groceries", 1_000)]);
+        d.merchant = Some(merchant.to_string());
+        save_subtotals(&db, &d, NOW).expect("save")
+    };
+    save("Costco");
+    save("Costco");
+    let typo_receipt = save("Cosco");
+
+    let counts: Vec<(String, u32)> = merchants::with_expense_counts(&db)
+        .expect("counts")
+        .into_iter()
+        .map(|(m, n)| (m.name, n))
+        // The seeded stores are there too, with nothing filed under them.
+        .filter(|(name, _)| name == "Cosco" || name == "Costco")
+        .collect();
+    assert_eq!(
+        counts,
+        vec![("Cosco".to_string(), 1), ("Costco".to_string(), 2)]
+    );
+
+    let typo = merchants::find_by_name(&db, "Cosco")
+        .expect("find")
+        .expect("saved");
+    merchants::archive(&db, typo.id, NOW).expect("archive");
+
+    // Gone from every list a picker reads…
+    assert!(merchants::find_by_name(&db, "Cosco").expect("find").is_none());
+    assert!(merchants::list(&db).expect("list").iter().all(|m| m.name != "Cosco"));
+    assert!(merchants::recent(&db, 10).expect("recent").iter().all(|m| m.name != "Cosco"));
+    // …but the receipt filed under it still says where it was.
+    let txn = transactions::get(&db, typo_receipt).expect("receipt");
+    let merchant = txn.merchant_id.expect("has a store");
+    assert_eq!(merchants::get(&db, merchant).expect("still there").name, "Cosco");
+
+    // Twice is not found, rather than a silent success.
+    assert!(merchants::archive(&db, typo.id, NOW).is_err());
+}

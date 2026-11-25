@@ -350,20 +350,28 @@ void main() {
     expect(row.isMultiMonth, isTrue);
   });
 
-  test('several amounts typed into one field come to their sum', () async {
+  test('the items of one category come to their sum', () async {
     await openDatabase(appDataDir: dataDir.path, demo: false);
 
-    // Three items rung up under one category. The adding is the core's: a
-    // frontend that does it has to do it again for every platform.
-    expect(amountValue('1.38 + 1.84')?.value, 322);
-    expect(amountValue('1.38 + 1.84 + 2.99')?.value, 621);
-
-    // A part not typed yet is nothing, not a zero.
-    expect(amountValue('1.38 + ')?.value, 138);
-    expect(amountValue(''), isNull);
+    // Three items rung up under one category, each in a field of its own. The
+    // adding is the core's: a frontend that does it has to do it again for
+    // every platform.
+    Cents sum(List<int> cents) => addUp([for (final c in cents) fromCore(c)]);
+    expect(sum([138, 184]).value, 322);
+    expect(sum([138, 184, 299]).value, 621);
 
     // A refund still works, and still subtracts.
-    expect(amountValue('-5.00 + 2.00')?.value, -300);
+    expect(sum([-500, 200]).value, -300);
+
+    // The rest of a subtotal is the core's too, and a rebate counts against
+    // the item it came off.
+    Cents rest(int subtotal, List<int> others) =>
+        remainderOf(fromCore(subtotal), [for (final c in others) fromCore(c)]);
+    expect(rest(5240, [899]).value, 4341);
+    expect(rest(10000, [2499, -500]).value, 8001);
+    expect(rest(899, [899]).value, 0);
+    // More taken than there was is a mistake to show, not a negative bill.
+    expect(() => rest(500, [899]), throwsA(anything));
   });
 
   test('this device names itself once and keeps that name', () async {

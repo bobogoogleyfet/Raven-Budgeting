@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::db::seed::SYSTEM_UNCATEGORIZED;
 use crate::db::{Db, new_uuid};
 use crate::error::{CoreError, Result};
-use crate::ids::{CategoryGroupId, CategoryId};
+use crate::ids::{CategoryGroupId, CategoryId, MerchantId};
 use crate::repo::not_found;
 
 /// One spending category, with its group's name already joined in.
@@ -155,6 +155,46 @@ pub fn list_all(db: &Db) -> Result<Vec<Category>> {
     let mut stmt = db.conn().prepare(&sql)?;
     let rows = stmt
         .query_map([], map_category)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// How many receipts have used a category: at one store, and anywhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CategoryUsage {
+    pub category_id: CategoryId,
+    /// Receipts from the store asked about. Zero when no store was named.
+    pub at_merchant: u32,
+    /// Receipts from every store.
+    pub overall: u32,
+}
+
+/// How often each category has been used, for putting the likely ones first
+/// in a picker: this store's habits, then the household's.
+///
+/// Counted in receipts, not splits or dollars. A category that appears on
+/// every grocery run is the one to offer first, however small its share of
+/// each; and one receipt counts once however it was split. Archived receipts
+/// are left out. Categories never used are not listed at all — a picker puts
+/// them after these, in its own order.
+pub fn usage(db: &Db, merchant: Option<MerchantId>) -> Result<Vec<CategoryUsage>> {
+    let mut stmt = db.conn().prepare(
+        "SELECT s.category_id,
+                COUNT(DISTINCT CASE WHEN t.merchant_id = ?1 THEN t.id END),
+                COUNT(DISTINCT t.id)
+           FROM txn_split s
+           JOIN txn t ON t.id = s.txn_id
+          WHERE t.archived_at IS NULL
+          GROUP BY s.category_id",
+    )?;
+    let rows = stmt
+        .query_map(params![merchant.map(MerchantId::get)], |row| {
+            Ok(CategoryUsage {
+                category_id: CategoryId::new(row.get(0)?),
+                at_merchant: row.get(1)?,
+                overall: row.get(2)?,
+            })
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }

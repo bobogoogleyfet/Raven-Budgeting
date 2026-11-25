@@ -1,7 +1,8 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'src/api.dart' show homeLocation, localEdits, refreshRates;
 import 'src/browser/browser.dart';
@@ -9,6 +10,7 @@ import 'src/destinations.dart';
 import 'src/rust/api/db.dart';
 import 'src/screens/blocked_screen.dart';
 import 'src/screens/budget_screen.dart';
+import 'src/screens/entry_help_screen.dart';
 import 'src/screens/entry_screen.dart';
 import 'src/screens/expenses_screen.dart';
 import 'src/screens/home_area_form.dart';
@@ -19,15 +21,17 @@ import 'src/shell.dart';
 import 'src/sync/redraw.dart';
 import 'src/sync/relay_sync.dart';
 import 'src/theme.dart';
+import 'src/widgets/shift_arrow_navigation.dart';
 
 /// Whether this build is the demo: `--dart-define=RAVEN_DEMO=true`, which is
-/// what `scripts/demo.sh` passes.
+/// what `scripts/demo.sh` passes, or any debug build — so `flutter run` opens
+/// sample data and can never open, or install over, the real books.
 ///
 /// The demo is a separate app rather than a mode of this one, and this is the
 /// flag every layer keys on — the Android package, the Linux and Windows
 /// window, the Apple bundle, and here the database — so that no build can be
 /// the demo to one of them and the real app to another.
-const bool isDemo = bool.fromEnvironment('RAVEN_DEMO');
+const bool isDemo = bool.fromEnvironment('RAVEN_DEMO') || kDebugMode;
 
 Future<void> main() async {
   try {
@@ -160,6 +164,11 @@ class _AccountingAppState extends State<AccountingApp> {
   /// refresh hook would be four hooks that each have to remember to fire.
   int _dataVersion = 0;
 
+  /// The Expenses screen's month, sort and filters, kept here so they outlive
+  /// the screen: it is rebuilt on every visit and after every change to the
+  /// data, and the reader's place should not be.
+  final ExpensesView _expensesView = ExpensesView();
+
   /// Bumped by an exchange that brought something in, so a screen showing a
   /// list is rebuilt when a receipt lands from the other device.
   late final SyncRedraws _redraws =
@@ -213,6 +222,8 @@ class _AccountingAppState extends State<AccountingApp> {
       debugShowCheckedModeBanner: !isDemo,
       theme: lightTheme(),
       darkTheme: darkTheme(),
+      // Around the navigator, so it reaches every screen and dialog.
+      builder: (context, child) => ShiftArrowNavigation(child: child!),
       home: _configured
           ? AppShell(
               key: _shell,
@@ -241,7 +252,7 @@ class _AccountingAppState extends State<AccountingApp> {
     return switch (destination) {
       Destination.home =>
         HomeScreen(onSetBudget: _goToBudget, onOpenBudgets: _goToBudget),
-      Destination.expenses => const ExpensesScreen(),
+      Destination.expenses => ExpensesScreen(view: _expensesView),
       Destination.budget => const BudgetScreen(),
       Destination.inbox => const InboxScreen(),
       // In a browser the path is a name inside IndexedDB that nobody can open.
@@ -267,10 +278,30 @@ class _AccountingAppState extends State<AccountingApp> {
     final bool? goHome = await Navigator.of(context).push<bool>(
       MaterialPageRoute<bool>(
         fullscreenDialog: true,
-        builder: (context) => Scaffold(
-          appBar: AppBar(title: const Text('New expense')),
-          body: EntryScreen(onSaved: () => saved = true),
-        ),
+        builder: (context) {
+          void help() => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const EntryHelpScreen(),
+                ),
+              );
+          // F1 as well as the button, so help is a key away from any field.
+          return CallbackShortcuts(
+            bindings: {const SingleActivator(LogicalKeyboardKey.f1): help},
+            child: Scaffold(
+              appBar: AppBar(
+                title: const Text('New expense'),
+                actions: [
+                  IconButton(
+                    onPressed: help,
+                    icon: const Icon(Icons.help_outline),
+                    tooltip: 'Help (F1)',
+                  ),
+                ],
+              ),
+              body: EntryScreen(onSaved: () => saved = true),
+            ),
+          );
+        },
       ),
     );
     // Before the destination changes, so whichever screen lands is already

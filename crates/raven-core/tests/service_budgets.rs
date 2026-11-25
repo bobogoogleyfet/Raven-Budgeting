@@ -355,7 +355,7 @@ fn a_twelve_hundred_a_year_line_is_a_hundred_a_month_and_eight_hundred_funded_by
     // exactly on schedule. The eight deposits have to be recorded, because the
     // balance is built from money that was set aside and not from the plan.
     let db = seeded_db();
-    let insurance = cat(&db, "Car Insurance");
+    let insurance = cat(&db, "Car Repair");
     set_line(&db, &record(insurance, Period::Yearly, (2026, 1), 120_000));
     fund_on_plan(&db, insurance, ym(2026, 8));
 
@@ -372,7 +372,7 @@ fn a_twelve_hundred_a_year_line_is_a_hundred_a_month_and_eight_hundred_funded_by
 
     // …and the same row read through the whole-screen call agrees.
     let rows = service::budget_status(&db, ym(2026, 8)).expect("budget_status");
-    let listed = row(&rows, "Car Insurance");
+    let listed = row(&rows, "Car Repair");
     assert_eq!(
         listed.status.as_ref().map(|s| s.funded_balance),
         Some(m(80_000))
@@ -389,7 +389,7 @@ fn only_recorded_contributions_fund_a_sinking_fund() {
     // December" out of the plan itself, which is the one question that must be
     // answered from what actually happened.
     let db = seeded_db();
-    let insurance = cat(&db, "Car Insurance");
+    let insurance = cat(&db, "Car Repair");
     set_line(&db, &record(insurance, Period::Yearly, (2026, 1), 120_000));
 
     let unfunded = status_for(&db, insurance, ym(2026, 8));
@@ -426,7 +426,7 @@ fn an_adjustment_moves_the_funded_balance_by_exactly_its_amount() {
     // off so it stops propagating through every later rollover" lever, are the
     // same lever.
     let db = seeded_db();
-    let insurance = cat(&db, "Car Insurance");
+    let insurance = cat(&db, "Car Repair");
     set_line(&db, &record(insurance, Period::Yearly, (2026, 1), 120_000));
     // Kept on plan, so the `Ahead` below is the adjustment's doing and not an
     // artefact of a fund nobody has paid into.
@@ -457,7 +457,7 @@ fn an_adjustment_moves_the_funded_balance_by_exactly_its_amount() {
 #[test]
 fn spending_shows_up_against_the_line_it_belongs_to() {
     let db = seeded_db();
-    let insurance = cat(&db, "Car Insurance");
+    let insurance = cat(&db, "Car Repair");
     set_line(&db, &record(insurance, Period::Yearly, (2026, 1), 120_000));
     fund_on_plan(&db, insurance, ym(2026, 8));
     spend_on(&db, "2026-03-14", insurance, 120_000);
@@ -515,7 +515,7 @@ fn a_non_rollover_yearly_line_still_accumulates_inside_its_year() {
     // line that reset monthly could never reach its own target, which would
     // make the yearly period useless.
     let db = seeded_db();
-    let insurance = cat(&db, "Car Insurance");
+    let insurance = cat(&db, "Car Repair");
     let mut line = record(insurance, Period::Yearly, (2026, 1), 120_000);
     line.rollover = false;
     set_line(&db, &line);
@@ -666,7 +666,7 @@ fn a_lines_own_contribution_schedule_is_what_the_status_reports() {
     // Guards the join, not the arithmetic: two categories with different
     // cadences must not be handed each other's schedule.
     let db = seeded_db();
-    let insurance = cat(&db, "Car Insurance");
+    let insurance = cat(&db, "Car Repair");
     let travel = cat(&db, "Travel");
     set_line(&db, &record(insurance, Period::Yearly, (2026, 1), 120_000));
     set_line(
@@ -675,7 +675,7 @@ fn a_lines_own_contribution_schedule_is_what_the_status_reports() {
     );
 
     let rows = service::budget_status(&db, ym(2026, 8)).expect("budget_status");
-    for name in ["Car Insurance", "Travel"] {
+    for name in ["Car Repair", "Travel"] {
         let r = row(&rows, name);
         let line = line_of(r);
         assert_eq!(
@@ -687,7 +687,7 @@ fn a_lines_own_contribution_schedule_is_what_the_status_reports() {
 
     // $1200/yr is $100/month; $300/quarter is also $100/month, and they must
     // arrive at it through their own cadence rather than by coincidence.
-    assert_eq!(line_of(row(&rows, "Car Insurance")).period, Period::Yearly);
+    assert_eq!(line_of(row(&rows, "Car Repair")).period, Period::Yearly);
     assert_eq!(
         line_of(row(&rows, "Travel")).period,
         Period::EveryNMonths(3)
@@ -698,7 +698,7 @@ fn a_lines_own_contribution_schedule_is_what_the_status_reports() {
 #[test]
 fn a_month_before_the_line_starts_reports_no_contribution_yet() {
     let db = seeded_db();
-    let insurance = cat(&db, "Car Insurance");
+    let insurance = cat(&db, "Car Repair");
     set_line(&db, &record(insurance, Period::Yearly, (2026, 1), 120_000));
 
     // The status is *as of* a month, and in December 2025 the line is not in
@@ -758,7 +758,7 @@ fn month_totals_add_up_the_month_rather_than_the_cycle() {
 #[test]
 fn a_yearly_line_contributes_its_monthly_share_to_the_total() {
     let db = seeded_db();
-    let insurance = cat(&db, "Car Insurance");
+    let insurance = cat(&db, "Car Repair");
     let groceries = cat(&db, "Groceries");
 
     // $780.00 a year is $65.00 a month. Putting the whole bill into a month's
@@ -800,4 +800,163 @@ fn a_month_with_nothing_budgeted_totals_zero_rather_than_failing() {
     assert_eq!(totals.budgeted, Money::ZERO);
     assert_eq!(totals.spent, Money::ZERO);
     assert_clean(&db);
+}
+
+// ---------------------------------------------------------------------------
+// Changing a budget that turned out wrong
+// ---------------------------------------------------------------------------
+
+/// The amount in force for `category` in `month`, and whether it rolls over.
+fn amount_in(db: &Db, category: CategoryId, month: YearMonth) -> Option<(i64, bool)> {
+    budgets::for_category(db, category, month)
+        .expect("for_category")
+        .map(|l| (l.line.amount.cents(), l.line.rollover))
+}
+
+#[test]
+fn one_month_changes_that_month_and_leaves_both_sides_as_they_were() {
+    let db = seeded_db();
+    let gifts = cat(&db, "Gifts");
+    let mut line = record(gifts, Period::Monthly, (2026, 1), 4_000);
+    line.rollover = false;
+    set_line(&db, &line);
+
+    // A birthday in August.
+    service::set_budget_for_month(&db, gifts, ym(2026, 8), m(15_000)).expect("set");
+
+    assert_eq!(amount_in(&db, gifts, ym(2026, 7)), Some((4_000, false)));
+    assert_eq!(amount_in(&db, gifts, ym(2026, 8)), Some((15_000, false)));
+    assert_eq!(amount_in(&db, gifts, ym(2026, 9)), Some((4_000, false)));
+    assert_eq!(amount_in(&db, gifts, ym(2027, 6)), Some((4_000, false)));
+
+    // Again in the same month restates it rather than splitting further.
+    service::set_budget_for_month(&db, gifts, ym(2026, 8), m(12_000)).expect("again");
+    assert_eq!(amount_in(&db, gifts, ym(2026, 8)), Some((12_000, false)));
+    assert_eq!(amount_in(&db, gifts, ym(2026, 9)), Some((4_000, false)));
+    assert_eq!(amount_in(&db, gifts, ym(2026, 7)), Some((4_000, false)));
+    assert_clean(&db);
+}
+
+#[test]
+fn one_month_on_a_line_that_ended_leaves_no_budget_after_it() {
+    let db = seeded_db();
+    let gifts = cat(&db, "Gifts");
+    let mut line = record(gifts, Period::Monthly, (2026, 1), 4_000);
+    line.period_end = Some(ym(2026, 8));
+    set_line(&db, &line);
+
+    service::set_budget_for_month(&db, gifts, ym(2026, 8), m(9_000)).expect("set");
+    assert_eq!(amount_in(&db, gifts, ym(2026, 8)), Some((9_000, true)));
+    assert_eq!(amount_in(&db, gifts, ym(2026, 9)), None);
+}
+
+#[test]
+fn one_month_with_no_budget_is_a_budget_for_that_month_only() {
+    let db = seeded_db();
+    let gifts = cat(&db, "Gifts");
+    service::set_budget_for_month(&db, gifts, ym(2026, 8), m(5_000)).expect("set");
+    assert_eq!(amount_in(&db, gifts, ym(2026, 7)), None);
+    assert_eq!(amount_in(&db, gifts, ym(2026, 8)), Some((5_000, false)));
+    assert_eq!(amount_in(&db, gifts, ym(2026, 9)), None);
+}
+
+#[test]
+fn one_month_of_a_yearly_budget_is_refused_and_changes_nothing() {
+    let db = seeded_db();
+    let travel = cat(&db, "Travel");
+    set_line(&db, &record(travel, Period::Yearly, (2026, 1), 120_000));
+
+    let refused = service::set_budget_for_month(&db, travel, ym(2026, 8), m(30_000));
+    assert!(refused.is_err());
+    assert_eq!(amount_in(&db, travel, ym(2026, 8)), Some((120_000, true)));
+}
+
+#[test]
+fn from_now_on_changes_the_amount_and_keeps_the_rest() {
+    let db = seeded_db();
+    let groceries = cat(&db, "Groceries");
+    set_line(&db, &record(groceries, Period::Monthly, (2026, 1), 60_000));
+
+    service::change_budget_amount(&db, groceries, ym(2026, 8), m(70_000)).expect("change");
+
+    // The months before keep their figure; carry-over is untouched.
+    assert_eq!(amount_in(&db, groceries, ym(2026, 7)), Some((60_000, true)));
+    assert_eq!(amount_in(&db, groceries, ym(2026, 8)), Some((70_000, true)));
+    assert_eq!(amount_in(&db, groceries, ym(2027, 3)), Some((70_000, true)));
+
+    // And spending is measured against the new figure in the month itself.
+    spend_on(&db, "2026-08-10", groceries, 65_000);
+    let status = service::budget_status(&db, ym(2026, 8)).expect("status");
+    let row = status.iter().find(|r| r.category_id == groceries).expect("row");
+    let spend = row.status.as_ref().expect("budgeted").spend;
+    assert_eq!(spend.budgeted.cents(), 70_000);
+    assert_eq!(spend.overspent_by, Money::ZERO);
+}
+
+// ---------------------------------------------------------------------------
+// A yearly bill, paid a month at a time
+// ---------------------------------------------------------------------------
+
+/// The status of `category` in `month`, from the screen's own query.
+fn status_in(db: &Db, category: CategoryId, month: YearMonth) -> CategoryBudgetStatus {
+    service::budget_status(db, month)
+        .expect("status")
+        .into_iter()
+        .find(|r| r.category_id == category)
+        .expect("row")
+}
+
+#[test]
+fn a_yearly_bill_is_funded_by_the_expenses_filed_under_it() {
+    // $1,200 a year of car insurance, in Bills. Each month's $100 is set aside
+    // as an expense — a bank transfer filed under the bill — and nothing is
+    // recorded anywhere else.
+    let db = seeded_db();
+    let insurance = cat(&db, "Car Insurance");
+    set_line(&db, &record(insurance, Period::Yearly, (2026, 1), 120_000));
+    for month in 1..=5 {
+        spend_on(&db, &format!("2026-{month:02}-05"), insurance, 10_000);
+    }
+
+    // August: five months put aside, eight asked for.
+    let row = status_in(&db, insurance, ym(2026, 8));
+    let status = row.status.expect("budgeted");
+    assert_eq!(status.funded_balance, m(50_000));
+    assert_eq!(status.target, m(120_000));
+    assert_eq!(status.on_track, OnTrack::Behind(m(30_000)));
+    // It weighs on the month like a monthly bill: $100 asked of August.
+    assert_eq!(status.monthly_contribution, m(10_000));
+
+    // May, the last month paid: exactly on schedule.
+    let may = status_in(&db, insurance, ym(2026, 5)).status.expect("budgeted");
+    assert_eq!(may.on_track, OnTrack::OnTrack);
+
+    // The month's set-aside is that month's spending.
+    assert_eq!(status_in(&db, insurance, ym(2026, 3)).spent_this_month, m(10_000));
+}
+
+#[test]
+fn a_yearly_bill_paid_ahead_reads_ahead() {
+    let db = seeded_db();
+    let insurance = cat(&db, "Car Insurance");
+    set_line(&db, &record(insurance, Period::Yearly, (2026, 1), 120_000));
+    spend_on(&db, "2026-01-05", insurance, 30_000);
+
+    let status = status_in(&db, insurance, ym(2026, 2)).status.expect("budgeted");
+    assert_eq!(status.funded_balance, m(30_000));
+    assert_eq!(status.on_track, OnTrack::Ahead(m(10_000)));
+}
+
+#[test]
+fn a_yearly_sinking_fund_outside_bills_is_still_funded_by_what_is_saved() {
+    // Travel is not a bill: spending on it draws the fund down, and only what
+    // is recorded as set aside fills it.
+    let db = seeded_db();
+    let travel = cat(&db, "Travel");
+    set_line(&db, &record(travel, Period::Yearly, (2026, 1), 120_000));
+    spend_on(&db, "2026-01-05", travel, 10_000);
+
+    let status = status_in(&db, travel, ym(2026, 1)).status.expect("budgeted");
+    assert_eq!(status.funded_balance, m(-10_000));
+    assert_eq!(status.on_track, OnTrack::Behind(m(20_000)));
 }

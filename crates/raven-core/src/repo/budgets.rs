@@ -309,6 +309,129 @@ pub fn supersede(db: &Db, rec: &BudgetLineRecord) -> Result<Superseded> {
     })
 }
 
+/// Change a category's budget amount from `from` onward, keeping everything
+/// else about it — its period, carry-over and notes — as it was.
+///
+/// The "this month and after" half of correcting a budget that turned out
+/// wrong: the figure changes, the kind of budget does not. A category with no
+/// budget in force gets a plain monthly one. Built on [`supersede`], so the
+/// months before `from` keep the figure they had.
+pub fn change_amount_from(
+    db: &Db,
+    category_id: CategoryId,
+    from: YearMonth,
+    amount: Money,
+) -> Result<Superseded> {
+    let current = for_category(db, category_id, from)?;
+    let rec = match current {
+        Some(existing) => BudgetLineRecord {
+            id: None,
+            period_start: from,
+            period_end: None,
+            amount,
+            ..record_of(&existing)
+        },
+        None => BudgetLineRecord {
+            id: None,
+            category_id,
+            period: Period::Monthly,
+            period_start: from,
+            period_end: None,
+            amount,
+            rollover: false,
+            notes: None,
+        },
+    };
+    supersede(db, &rec)
+}
+
+/// Set a category's budget for `month` alone; the months either side keep
+/// what they had.
+///
+/// For the category that is not predictable — a month with a birthday in it,
+/// a car that needed two tyres — where the budget was right and this month
+/// was not. The line in force is closed the month before, a one-month line
+/// holds the new figure, and the old line carries on, unchanged, from the
+/// month after. One transaction: a refusal anywhere changes nothing.
+///
+/// Monthly budgets only. A yearly or every-few-months budget is one target
+/// for its whole cycle, and a single month of it has no budget of its own to
+/// change; the cycle's figure is changed with [`change_amount_from`].
+pub fn set_for_month(
+    db: &Db,
+    category_id: CategoryId,
+    month: YearMonth,
+    amount: Money,
+) -> Result<BudgetLineId> {
+    db.with_tx(|tx| {
+        let covering = covering_line(tx, category_id, month)?;
+        let Some(existing) = covering else {
+            // Nothing in force: a one-month budget, and nothing either side.
+            let rec = BudgetLineRecord {
+                id: None,
+                category_id,
+                period: Period::Monthly,
+                period_start: month,
+                period_end: Some(month),
+                amount,
+                rollover: false,
+                notes: None,
+            };
+            validate(&rec)?;
+            ensure_no_overlap(tx, &rec)?;
+            return write(tx, &rec);
+        };
+        if existing.line.period != Period::Monthly {
+            return Err(CoreError::Invalid(
+                "only a monthly budget can be changed for one month; change \
+                 this one for this month and after instead"
+                    .to_string(),
+            ));
+        }
+        let old = record_of(&existing);
+
+        // This month's figure: the old line restated when it starts here,
+        // else the old line closed the month before and a new one opened.
+        let this_month = if existing.line.period_start == month {
+            BudgetLineRecord {
+                period_end: Some(month),
+                amount,
+                ..old.clone()
+            }
+        } else {
+            let before = BudgetLineRecord {
+                period_end: Some(month.prev()),
+                ..old.clone()
+            };
+            validate(&before)?;
+            write(tx, &before)?;
+            BudgetLineRecord {
+                id: None,
+                period_start: month,
+                period_end: Some(month),
+                amount,
+                ..old.clone()
+            }
+        };
+        validate(&this_month)?;
+        ensure_no_overlap(tx, &this_month)?;
+        let id = write(tx, &this_month)?;
+
+        // The old figure again from next month, for as long as it ran.
+        if old.period_end.is_none_or(|end| end > month) {
+            let after = BudgetLineRecord {
+                id: None,
+                period_start: month.next(),
+                ..old
+            };
+            validate(&after)?;
+            ensure_no_overlap(tx, &after)?;
+            write(tx, &after)?;
+        }
+        Ok(id)
+    })
+}
+
 /// A stored line, back in the shape a write takes.
 fn record_of(stored: &StoredBudgetLine) -> BudgetLineRecord {
     BudgetLineRecord {

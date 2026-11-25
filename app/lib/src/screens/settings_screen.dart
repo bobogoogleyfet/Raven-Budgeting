@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../sync/relay_sync.dart';
 import '../sync/relay_transport.dart' show relayAddress;
 import 'home_area_form.dart';
+import 'settings/stores_section.dart';
 import 'settings/sync_section.dart';
 
 /// Settings: the handful of answers the app asked for once and then relied on.
@@ -28,7 +29,12 @@ class SettingsScreen extends StatelessWidget {
     this.relay,
     this.browser = kIsWeb,
     this.homeArea,
+    this.stores,
   });
+
+  /// The stores list, for a test with no core behind it. Null for the real
+  /// one.
+  final Widget? stores;
 
   /// The home-area form, for a test with no core behind it to give one that
   /// reads from fakes. Null for the real one.
@@ -78,6 +84,10 @@ class SettingsScreen extends StatelessWidget {
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
                     child: SyncSection(relay: relay!, browser: browser),
                   ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
+                  child: stores ?? const StoresSection(),
+                ),
                 if (advanced.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(4, 8, 4, 24),

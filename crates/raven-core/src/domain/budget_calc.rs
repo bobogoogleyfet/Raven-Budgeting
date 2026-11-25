@@ -404,6 +404,53 @@ pub fn funded_balance(
     }
 }
 
+/// A yearly (or every-few-months) bill paid a month at a time: what was set
+/// aside is what was *spent* in the category, and nothing is recorded apart.
+///
+/// The household puts the month's share of a yearly premium aside as an
+/// expense — a transfer off the bank statement, filed under the bill — so the
+/// bill weighs on each month's spending as if it were paid monthly. Read as a
+/// sinking fund, every one of those expenses would draw the fund down and it
+/// would never look funded. Read this way, the cycle's spending *is* the
+/// funding: `funded_balance` is what has been set aside this cycle, and
+/// `on_track` compares it with what the schedule asks for by `as_of` — behind
+/// by the months not yet put aside, ahead when more went in early.
+///
+/// Monthly lines are left exactly as [`funded_balance`] has them: a monthly
+/// bill already reads as paid or still owing.
+#[must_use]
+pub fn funded_by_spending(
+    line: &BudgetLine,
+    spend_by_month: &BTreeMap<YearMonth, Money>,
+    adjustments: &BTreeMap<YearMonth, Money>,
+    as_of: YearMonth,
+) -> FundedStatus {
+    let mut status = funded_balance(line, &BTreeMap::new(), spend_by_month, adjustments, as_of);
+    if line.period == Period::Monthly {
+        return status;
+    }
+    // What the schedule asks to have been put aside by now, this cycle: the
+    // same exact sum `funded_balance` uses for its own `expected`.
+    let expected = match cycle_position(line, as_of) {
+        Some((len, idx)) => cycle_schedule(line.amount, len)
+            .iter()
+            .take(idx + 1)
+            .copied()
+            .sum(),
+        None if as_of < line.period_start => Money::ZERO,
+        None => line.amount,
+    };
+    let set_aside = status.spend.spent;
+    status.contributed_to_date = set_aside;
+    status.funded_balance = set_aside;
+    status.on_track = match set_aside.cmp(&expected) {
+        std::cmp::Ordering::Less => OnTrack::Behind(expected.saturating_sub(set_aside)),
+        std::cmp::Ordering::Equal => OnTrack::OnTrack,
+        std::cmp::Ordering::Greater => OnTrack::Ahead(set_aside.saturating_sub(expected)),
+    };
+    status
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

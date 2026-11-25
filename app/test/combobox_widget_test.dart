@@ -1,10 +1,12 @@
 import 'package:app/src/widgets/combobox.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Future<List<String>> pump(
   WidgetTester tester, {
   bool strict = false,
+  bool pickFirstMatch = false,
   bool openOnFocus = true,
   String? noMatchLabel,
   List<String> options = const ['Highland', 'Salt Lake City', 'Provo'],
@@ -22,6 +24,7 @@ Future<List<String>> pump(
               controller: controller,
               options: options,
               strict: strict,
+              pickFirstMatch: pickFirstMatch,
               noMatchLabel: noMatchLabel,
               openOnFocus: openOnFocus,
               hint: 'Start typing…',
@@ -174,5 +177,98 @@ void main() {
       lessThan(24),
       reason: 'the first option should sit at the top of the list',
     );
+  });
+
+  testWidgets('a known name typed in any case settles on the list spelling',
+      (tester) async {
+    // A store's name is free text, but "costco" is still Costco.
+    final committed = await pump(tester, options: const ['Costco', "Macey's"]);
+    final field = find.byType(TextField).first;
+
+    await tester.tap(field);
+    await tester.pumpAndSettle();
+    await tester.enterText(field, 'costco');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(committed.last, 'Costco');
+    expect(find.widgetWithText(TextField, 'Costco'), findsOneWidget);
+
+    // Leaving the field does the same.
+    await tester.tap(field);
+    await tester.pumpAndSettle();
+    await tester.enterText(field, "MACEY'S");
+    await leave(tester);
+    expect(committed.last, "Macey's");
+    expect(find.widgetWithText(TextField, "Macey's"), findsOneWidget);
+
+    // A new store keeps the spelling it was typed in.
+    await tester.tap(field);
+    await tester.pumpAndSettle();
+    await tester.enterText(field, 'corner shop');
+    await leave(tester);
+    expect(committed.last, 'corner shop');
+  });
+
+  group('a store field picks the store a partial name matches', () {
+    const stores = ['Costco', 'Costa Vida', "Smith's"];
+
+    testWidgets('Enter takes the highlighted match', (tester) async {
+      final committed =
+          await pump(tester, pickFirstMatch: true, options: stores);
+      final field = find.byType(TextField).first;
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      await tester.enterText(field, 'cost');
+      await tester.pumpAndSettle();
+
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(committed.last, 'Costco');
+    });
+
+    testWidgets('leaving the field takes it too', (tester) async {
+      final committed =
+          await pump(tester, pickFirstMatch: true, options: stores);
+      final field = find.byType(TextField).first;
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      await tester.enterText(field, 'smi');
+      await tester.pumpAndSettle();
+      await leave(tester);
+      expect(committed.last, "Smith's");
+    });
+
+    testWidgets('a name typed in full is the one highlighted', (tester) async {
+      final committed =
+          await pump(tester, pickFirstMatch: true, options: stores);
+      final field = find.byType(TextField).first;
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      // "Costa Vida" is a match for "costa" too, but not the first.
+      await tester.enterText(field, 'costa vida');
+      await tester.pumpAndSettle();
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(committed.last, 'Costa Vida');
+    });
+
+    testWidgets('a new store that is part of a known one is still one key away',
+        (tester) async {
+      final committed =
+          await pump(tester, pickFirstMatch: true, options: stores);
+      final field = find.byType(TextField).first;
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      await tester.enterText(field, 'Smith');
+      await tester.pumpAndSettle();
+      expect(find.text('Add “Smith” as a new store'), findsOneWidget);
+
+      // Up clears the highlight; Enter then keeps what was typed.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(committed.last, 'Smith');
+    });
   });
 }

@@ -19,7 +19,7 @@ import 'rust/api/transactions.dart' as rust_txn;
 
 export 'rust/api/categories.dart' show CategoryDto, CategoryGroupDto;
 export 'rust/api/entry.dart'
-    show AreaDto, ContextDto, LocationDto, MerchantDto, RateReleaseDto;
+    show AreaDto, ContextDto, LocationDto, MerchantDto, RateReleaseDto, StoreDto;
 export 'rust/api/rates.dart' show RefreshDto;
 
 /// Counts the writes this device has made through this file.
@@ -598,6 +598,12 @@ Future<rust_entry.LocationDto?> homeLocation() => rust_entry.homeLocation();
 
 Future<List<rust_entry.MerchantDto>> listMerchants() => rust_entry.listMerchants();
 
+/// Every store, alphabetically, with how many expenses each has.
+Future<List<rust_entry.StoreDto>> listStores() => rust_entry.listStores();
+
+/// Take a store out of the picker. Its expenses keep its name.
+Future<void> removeStore(int id) => _edit(rust_entry.removeStore(id: id));
+
 Future<List<rust_entry.LocationDto>> listLocations() => rust_entry.listLocations();
 
 /// Every jurisdiction the state publishes.
@@ -782,6 +788,40 @@ Future<rust_categories.CategoryGroupDto> createCategoryGroup(String name) =>
 Cents totalOf(List<Cents> parts) => fromCore(
       rust_entry.totalOf(
         parts: [for (final part in parts) part.value],
+      ),
+    );
+
+/// What is left of a receipt's [subtotal] once [others] have taken theirs.
+///
+/// Throws, with a sentence to show, when the others come to more than the
+/// subtotal: a mistyped price or a missed rebate, never an amount to file.
+/// The subtracting is the core's, like the adding in [totalOf].
+Cents remainderOf(Cents subtotal, List<Cents> others) => fromCore(
+      rust_entry.remainderOf(
+        subtotal: subtotal.value,
+        others: [for (final other in others) other.value],
+      ),
+    );
+
+/// Set a category's budget for [month] alone; the months either side keep
+/// theirs. Monthly budgets only — the core refuses the rest, in words.
+Future<void> setBudgetForMonth(int categoryId, Cents amount, String month) =>
+    _edit(
+      rust_budget.setBudgetForMonth(
+        categoryId: categoryId,
+        amountCents: amount.value,
+        month: month,
+      ),
+    );
+
+/// Change a category's budget amount from [month] on, keeping its period and
+/// carry-over. Earlier months keep the figure they had.
+Future<void> changeBudgetAmount(int categoryId, Cents amount, String month) =>
+    _edit(
+      rust_budget.changeBudgetAmount(
+        categoryId: categoryId,
+        amountCents: amount.value,
+        month: month,
       ),
     );
 

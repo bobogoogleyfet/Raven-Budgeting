@@ -41,9 +41,26 @@ typedef ExpenseDeleter = Future<void> Function(int id);
 /// overview is monthly, and "what did August come to" is the question this
 /// screen is for. So the month control *is* the pagination, and it steps and
 /// reads exactly as the Budget screen's does.
+/// Where the reader had got to on the Expenses screen: the month, the sort,
+/// and what the filters hide.
+///
+/// Held by the app rather than by the screen, because the screen is rebuilt
+/// from nothing far more often than anyone leaves it in their head — on every
+/// visit, after every expense saved, after every sync. Filters that reset each
+/// time were filters that had to be set again each time. Kept for as long as
+/// the app is open; a fresh start opens on this month, unfiltered.
+class ExpensesView {
+  /// `YYYY-MM`; null until the screen first opens.
+  String? month;
+  TxnSort sort = TxnSort.dateDesc;
+  Set<String> hiddenStores = <String>{};
+  Set<String> hiddenCategories = <String>{};
+}
+
 class ExpensesScreen extends StatefulWidget {
   const ExpensesScreen({
     super.key,
+    this.view,
     this.load = listTransactions,
     this.loadTotals = transactionTotals,
     this.loadFilterValues = filterValues,
@@ -56,8 +73,13 @@ class ExpensesScreen extends StatefulWidget {
   final FilterValuesLoader loadFilterValues;
   final ExpenseDeleter delete;
 
-  /// Which `YYYY-MM` to open on. Defaults to the month it is now.
+  /// Which `YYYY-MM` to open on when [view] has not got anywhere yet.
+  /// Defaults to the month it is now.
   final String? month;
+
+  /// Where the reader had got to, to carry on from. Null keeps it for this
+  /// screen's lifetime only.
+  final ExpensesView? view;
 
   @override
   State<ExpensesScreen> createState() => _ExpensesScreenState();
@@ -69,15 +91,22 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   /// Only Date sorts. A list of expenses is read chronologically; the other
   /// columns are what you narrow by, which is a different question and gets a
   /// different control.
-  TxnSort _sort = TxnSort.dateDesc;
+  late final ExpensesView _view = widget.view ?? ExpensesView();
+
+  TxnSort get _sort => _view.sort;
+  set _sort(TxnSort value) => _view.sort = value;
 
   /// The month on screen, and the whole of the paging.
-  late String _month = widget.month ?? thisMonth();
+  String get _month =>
+      _view.month ??= widget.month ?? thisMonth();
+  set _month(String value) => _view.month = value;
 
   List<FilterOption> _stores = const [];
   List<FilterOption> _categories = const [];
-  Set<String> _hiddenStores = <String>{};
-  Set<String> _hiddenCategories = <String>{};
+  Set<String> get _hiddenStores => _view.hiddenStores;
+  set _hiddenStores(Set<String> value) => _view.hiddenStores = value;
+  Set<String> get _hiddenCategories => _view.hiddenCategories;
+  set _hiddenCategories(Set<String> value) => _view.hiddenCategories = value;
 
   List<TxnSummary> _rows = const [];
 

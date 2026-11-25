@@ -73,6 +73,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CategoryRateDto dco_decode_category_rate_dto(dynamic raw);
 
   @protected
+  CategoryUsageDto dco_decode_category_usage_dto(dynamic raw);
+
+  @protected
   ContextDto dco_decode_context_dto(dynamic raw);
 
   @protected
@@ -106,6 +109,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<CategoryRateDto> dco_decode_list_category_rate_dto(dynamic raw);
 
   @protected
+  List<CategoryUsageDto> dco_decode_list_category_usage_dto(dynamic raw);
+
+  @protected
   List<FilterValueDto> dco_decode_list_filter_value_dto(dynamic raw);
 
   @protected
@@ -128,6 +134,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<SplitRowDto> dco_decode_list_split_row_dto(dynamic raw);
+
+  @protected
+  List<StoreDto> dco_decode_list_store_dto(dynamic raw);
 
   @protected
   List<SubtotalRowDto> dco_decode_list_subtotal_row_dto(dynamic raw);
@@ -191,6 +200,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SplitRowDto dco_decode_split_row_dto(dynamic raw);
+
+  @protected
+  StoreDto dco_decode_store_dto(dynamic raw);
 
   @protected
   SubtotalDraftDto dco_decode_subtotal_draft_dto(dynamic raw);
@@ -269,6 +281,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CategoryRateDto sse_decode_category_rate_dto(SseDeserializer deserializer);
 
   @protected
+  CategoryUsageDto sse_decode_category_usage_dto(SseDeserializer deserializer);
+
+  @protected
   ContextDto sse_decode_context_dto(SseDeserializer deserializer);
 
   @protected
@@ -308,6 +323,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<CategoryUsageDto> sse_decode_list_category_usage_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<FilterValueDto> sse_decode_list_filter_value_dto(
     SseDeserializer deserializer,
   );
@@ -336,6 +356,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<SplitRowDto> sse_decode_list_split_row_dto(SseDeserializer deserializer);
+
+  @protected
+  List<StoreDto> sse_decode_list_store_dto(SseDeserializer deserializer);
 
   @protected
   List<SubtotalRowDto> sse_decode_list_subtotal_row_dto(
@@ -411,6 +434,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SplitRowDto sse_decode_split_row_dto(SseDeserializer deserializer);
+
+  @protected
+  StoreDto sse_decode_store_dto(SseDeserializer deserializer);
 
   @protected
   SubtotalDraftDto sse_decode_subtotal_draft_dto(SseDeserializer deserializer);
@@ -506,6 +532,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_category_usage_dto(
+    CategoryUsageDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_context_dto(ContextDto self, SseSerializer serializer);
 
   @protected
@@ -560,6 +592,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_category_usage_dto(
+    List<CategoryUsageDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_filter_value_dto(
     List<FilterValueDto> self,
     SseSerializer serializer,
@@ -603,6 +641,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     List<SplitRowDto> self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_list_store_dto(List<StoreDto> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_subtotal_row_dto(
@@ -696,6 +737,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_split_row_dto(SplitRowDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_store_dto(StoreDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_subtotal_draft_dto(

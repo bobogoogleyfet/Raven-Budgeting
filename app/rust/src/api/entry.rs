@@ -11,7 +11,7 @@
 use raven_core::domain::splits::{SplitAmount, SplitDraft};
 use raven_core::repo::{locations, merchants, tax_areas};
 use raven_core::service::entry::{self, SubtotalDraft, SubtotalRow};
-use raven_core::{CategoryId, Money, TxnId};
+use raven_core::{CategoryId, MerchantId, Money, TxnId};
 
 use crate::api::db;
 use crate::error::to_message;
@@ -78,6 +78,14 @@ pub struct CategoryRateDto {
     pub rate_ppm: u32,
 }
 
+/// How many receipts have used a category, at this store and anywhere —
+/// for putting the likely categories first in a picker.
+pub struct CategoryUsageDto {
+    pub category_id: i64,
+    pub at_merchant: u32,
+    pub overall: u32,
+}
+
 /// What the app already knows about a store, so the next receipt prefills.
 pub struct ContextDto {
     pub merchant_name: Option<String>,
@@ -93,6 +101,9 @@ pub struct ContextDto {
     pub default_category_id: Option<i64>,
     pub detail_level: String,
     pub recent_merchants: Vec<String>,
+    /// Only categories that have been used; the rest come after, in the
+    /// picker's own order.
+    pub category_usage: Vec<CategoryUsageDto>,
 }
 
 pub struct LocationDto {
@@ -236,6 +247,18 @@ pub async fn entry_context(merchant: Option<String>) -> Result<ContextDto, Strin
             .iter()
             .map(|m| m.name.clone())
             .collect(),
+        category_usage: raven_core::repo::categories::usage(
+            &db,
+            ctx.merchant.as_ref().map(|m| m.id),
+        )
+        .map_err(to_message)?
+        .into_iter()
+        .map(|u| CategoryUsageDto {
+            category_id: u.category_id.get(),
+            at_merchant: u.at_merchant,
+            overall: u.overall,
+        })
+        .collect(),
     })
 }
 
@@ -313,6 +336,38 @@ pub async fn list_merchants() -> Result<Vec<MerchantDto>, String> {
             default_category_id: m.default_category_id.map(CategoryId::get),
         })
         .collect())
+}
+
+/// A store as the settings list shows it: its name, and how many expenses
+/// are filed under it, so one typed by mistake is easy to spot.
+pub struct StoreDto {
+    pub id: i64,
+    pub name: String,
+    pub expense_count: u32,
+}
+
+/// Every live store, alphabetically, with its expense count.
+pub async fn list_stores() -> Result<Vec<StoreDto>, String> {
+    let db = db::locked()?;
+    Ok(merchants::with_expense_counts(&db)
+        .map_err(to_message)?
+        .into_iter()
+        .map(|(m, n)| StoreDto {
+            id: m.id.get(),
+            name: m.name,
+            expense_count: n,
+        })
+        .collect())
+}
+
+/// Take a store out of the picker. Its expenses keep its name.
+pub async fn remove_store(id: i64) -> Result<(), String> {
+    let db = db::locked()?;
+    // The timestamp is this layer's to supply; the core never reads the clock.
+    let now = chrono::Utc::now()
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string();
+    merchants::archive(&db, MerchantId::new(id), &now).map_err(to_message)
 }
 
 pub async fn list_locations() -> Result<Vec<LocationDto>, String> {
@@ -528,4 +583,27 @@ pub fn total_of(parts: Vec<i64>) -> Result<i64, String> {
     Money::checked_total(&amounts)
         .map(|total| total.cents())
         .ok_or_else(|| "that adds up to more than money goes".to_string())
+}
+
+/// What is left of a receipt's subtotal once the other categories have taken
+/// theirs — the share of the category that gets "the rest".
+///
+/// An error rather than a negative number when the others come to more than
+/// the subtotal: that is a mistyped figure or a missed rebate, never a real
+/// amount to file, and a negative grocery bill would quietly hide it.
+#[flutter_rust_bridge::frb(sync)]
+pub fn remainder_of(subtotal: i64, others: Vec<i64>) -> Result<i64, String> {
+    let others: Vec<Money> = others.into_iter().map(Money::from_cents).collect();
+    let taken = Money::checked_total(&others)
+        .ok_or_else(|| "that adds up to more than money goes".to_string())?;
+    let rest = Money::from_cents(subtotal)
+        .checked_sub(taken)
+        .ok_or_else(|| "that adds up to more than money goes".to_string())?;
+    if rest.cents() < 0 {
+        return Err(
+            "The other categories come to more than the receipt's subtotal. Check for a mistyped price or a missed rebate."
+                .to_string(),
+        );
+    }
+    Ok(rest.cents())
 }

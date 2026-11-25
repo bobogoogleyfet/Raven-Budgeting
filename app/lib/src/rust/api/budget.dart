@@ -85,6 +85,31 @@ Future<SupersededDto> setBudget({
   rollover: rollover,
 );
 
+/// Change a category's budget amount from `month` onward, keeping its period
+/// and carry-over — the "this month and future months" answer to a budget
+/// that turned out wrong. The months before keep the figure they had.
+Future<void> changeBudgetAmount({
+  required int categoryId,
+  required int amountCents,
+  required String month,
+}) => RustLib.instance.api.crateApiBudgetChangeBudgetAmount(
+  categoryId: categoryId,
+  amountCents: amountCents,
+  month: month,
+);
+
+/// Set a category's budget for `month` alone; the months either side keep
+/// what they had. Monthly budgets only — the core says so when it is not.
+Future<void> setBudgetForMonth({
+  required int categoryId,
+  required int amountCents,
+  required String month,
+}) => RustLib.instance.api.crateApiBudgetSetBudgetForMonth(
+  categoryId: categoryId,
+  amountCents: amountCents,
+  month: month,
+);
+
 /// One category's budget in the month asked about.
 ///
 /// Carries `remaining` alongside the budgeted and actual figures, so the screen

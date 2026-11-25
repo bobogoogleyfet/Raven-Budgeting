@@ -15,6 +15,7 @@ import 'dart:ui' as ui;
 
 import 'package:app/src/api.dart';
 import 'package:app/src/screens/home_area_form.dart';
+import 'package:app/src/screens/settings/stores_section.dart';
 import 'package:app/src/screens/settings/sync_section.dart';
 import 'package:app/src/screens/settings_screen.dart';
 import 'package:app/src/theme.dart';
@@ -93,6 +94,10 @@ Future<void> _show(
                   browser: browser,
                   databasePath: '/home/you/.local/share/raven/raven.db',
                   homeArea: _homeArea(),
+                  stores: StoresSection(
+                    load: () async => const [],
+                    remove: (_) async {},
+                  ),
                 )
               : SingleChildScrollView(
                   padding: const EdgeInsets.all(16),

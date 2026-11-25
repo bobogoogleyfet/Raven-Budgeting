@@ -55,6 +55,14 @@ Future<LocationDto?> homeLocation() =>
 Future<List<MerchantDto>> listMerchants() =>
     RustLib.instance.api.crateApiEntryListMerchants();
 
+/// Every live store, alphabetically, with its expense count.
+Future<List<StoreDto>> listStores() =>
+    RustLib.instance.api.crateApiEntryListStores();
+
+/// Take a store out of the picker. Its expenses keep its name.
+Future<void> removeStore({required int id}) =>
+    RustLib.instance.api.crateApiEntryRemoveStore(id: id);
+
 Future<List<LocationDto>> listLocations() =>
     RustLib.instance.api.crateApiEntryListLocations();
 
@@ -125,6 +133,17 @@ Future<RateReleaseDto?> rateRelease() =>
 int totalOf({required List<int> parts}) =>
     RustLib.instance.api.crateApiEntryTotalOf(parts: parts);
 
+/// What is left of a receipt's subtotal once the other categories have taken
+/// theirs — the share of the category that gets "the rest".
+///
+/// An error rather than a negative number when the others come to more than
+/// the subtotal: that is a mistyped figure or a missed rebate, never a real
+/// amount to file, and a negative grocery bill would quietly hide it.
+int remainderOf({required int subtotal, required List<int> others}) => RustLib
+    .instance
+    .api
+    .crateApiEntryRemainderOf(subtotal: subtotal, others: others);
+
 class AreaDto {
   /// The publisher's jurisdiction code, so a location made from this area
   /// can follow it through later revisions.
@@ -187,6 +206,33 @@ class CategoryRateDto {
           ratePpm == other.ratePpm;
 }
 
+/// How many receipts have used a category, at this store and anywhere —
+/// for putting the likely categories first in a picker.
+class CategoryUsageDto {
+  final int categoryId;
+  final int atMerchant;
+  final int overall;
+
+  const CategoryUsageDto({
+    required this.categoryId,
+    required this.atMerchant,
+    required this.overall,
+  });
+
+  @override
+  int get hashCode =>
+      categoryId.hashCode ^ atMerchant.hashCode ^ overall.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CategoryUsageDto &&
+          runtimeType == other.runtimeType &&
+          categoryId == other.categoryId &&
+          atMerchant == other.atMerchant &&
+          overall == other.overall;
+}
+
 /// What the app already knows about a store, so the next receipt prefills.
 class ContextDto {
   final String? merchantName;
@@ -205,6 +251,10 @@ class ContextDto {
   final String detailLevel;
   final List<String> recentMerchants;
 
+  /// Only categories that have been used; the rest come after, in the
+  /// picker's own order.
+  final List<CategoryUsageDto> categoryUsage;
+
   const ContextDto({
     this.merchantName,
     this.locationName,
@@ -215,6 +265,7 @@ class ContextDto {
     this.defaultCategoryId,
     required this.detailLevel,
     required this.recentMerchants,
+    required this.categoryUsage,
   });
 
   @override
@@ -227,7 +278,8 @@ class ContextDto {
       categoryRates.hashCode ^
       defaultCategoryId.hashCode ^
       detailLevel.hashCode ^
-      recentMerchants.hashCode;
+      recentMerchants.hashCode ^
+      categoryUsage.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -242,7 +294,8 @@ class ContextDto {
           categoryRates == other.categoryRates &&
           defaultCategoryId == other.defaultCategoryId &&
           detailLevel == other.detailLevel &&
-          recentMerchants == other.recentMerchants;
+          recentMerchants == other.recentMerchants &&
+          categoryUsage == other.categoryUsage;
 }
 
 class LocationDto {
@@ -458,6 +511,32 @@ class SplitRowDto {
           subtotal == other.subtotal &&
           tax == other.tax &&
           amount == other.amount;
+}
+
+/// A store as the settings list shows it: its name, and how many expenses
+/// are filed under it, so one typed by mistake is easy to spot.
+class StoreDto {
+  final int id;
+  final String name;
+  final int expenseCount;
+
+  const StoreDto({
+    required this.id,
+    required this.name,
+    required this.expenseCount,
+  });
+
+  @override
+  int get hashCode => id.hashCode ^ name.hashCode ^ expenseCount.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StoreDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          expenseCount == other.expenseCount;
 }
 
 /// A receipt entered the way it is read.
