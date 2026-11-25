@@ -50,6 +50,9 @@ for define in ${DART_DEFINES:-}; do
   if [ "$define" = "$RAVEN_DEMO_ENCODED" ]; then demo=1; fi
 done
 IFS=$old_ifs
+# A Debug build is always the demo, as lib/main.dart has it (`isDemo`). On iOS
+# the Debug configuration carries the demo's id already (project.pbxproj).
+if [ "${CONFIGURATION:-}" = Debug ]; then demo=1; fi
 
 if [ $demo -eq 1 ]; then
   id="${configured%.demo}.demo"

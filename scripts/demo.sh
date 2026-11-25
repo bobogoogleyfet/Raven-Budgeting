@@ -199,6 +199,14 @@ for M in "${MONTHS[@]}"; do
   # The rest of the everyday.
   upto 6  && { add --date "$(d "$M" 6)"  --merchant "$(pick Target Walmart)" --category "Frequent/Household" --total "$(amount 18 74)"; TXNS=$((TXNS+1)); }
   upto 9  && { add --date "$(d "$M" 9)"  --merchant "$(pick Walgreens CVS)"  --category "Frequent/Toiletries" --total "$(amount 12 38)"; TXNS=$((TXNS+1)); }
+  # Toiletries is also over in the current month, from the first of it. It is
+  # one of the smallest budgets, small enough that the home screen's ring would
+  # fold it into "Other" — except that it never folds one that is over, and the
+  # demo should show that happening.
+  if [ $CURRENT -eq 1 ]; then
+    add --date "$(d "$M" 1)" --merchant "Ulta Beauty" --category "Frequent/Toiletries" --total 52.17
+    TXNS=$((TXNS+1))
+  fi
   upto 4  && { add --date "$(d "$M" 4)"  --merchant "VASA Fitness"           --category "Quality of Life/Fitness" --total 45.00; TXNS=$((TXNS+1)); }
   upto 15 && { add --date "$(d "$M" 15)" --merchant "$(pick Amazon eBay)"    --category "Quality of Life/Hobbies" --total "$(amount 14 62)"; TXNS=$((TXNS+1)); }
   upto 24 && { add --date "$(d "$M" 24)" --merchant "Megaplex Theatres"      --category "Quality of Life/Entertainment" --total "$(amount 16 58)"; TXNS=$((TXNS+1)); }
@@ -268,7 +276,7 @@ inbox() { raven quick-add "$2" --merchant "$1" --date "$3" >/dev/null; TXNS=$((T
 echo
 echo "    $TXNS transactions across ${#MONTHS[@]} months, $FIRST to $MONTH"
 echo
-echo "    Budget      Restaurants is over; Rent is behind, because it is not paid yet"
+echo "    Budget      Restaurants and Toiletries are over; Rent is behind, because it is not paid yet"
 echo "    Budget      three funds are waiting on this month's set-aside"
 echo "    Inbox       4 things to categorize"
 echo "    Expenses    $TXNS receipts, one of them itemized across two splits"
@@ -330,7 +338,10 @@ case "$DEVICE" in
     # Deleting the old -wal and -shm is load-bearing: a write-ahead log left
     # beside a database it does not belong to is how you get "database disk
     # image is malformed" on launch.
-    adb -s "$SERIAL" shell "run-as $ANDROID_PKG sh -c 'rm -f files/raven.db files/raven.db-wal files/raven.db-shm && cp /data/local/tmp/raven.db files/raven.db && chmod 600 files/raven.db'" 
+    #
+    # `files` does not exist until the app has run once, so a fresh install
+    # needs it made.
+    adb -s "$SERIAL" shell "run-as $ANDROID_PKG sh -c 'mkdir -p files && rm -f files/raven.db files/raven.db-wal files/raven.db-shm && cp /data/local/tmp/raven.db files/raven.db && chmod 600 files/raven.db'" 
     adb -s "$SERIAL" shell rm -f /data/local/tmp/raven.db
 
     # adb exits 0 whatever happened on the far end, so ask the device.

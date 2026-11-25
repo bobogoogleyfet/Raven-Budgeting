@@ -31,8 +31,12 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_BUILD=${FLUTT
 # rather than the name itself, because the name has a space in it and is also
 # read by the resource compiler, and a quoted string is one more thing to get
 # through two command lines intact.
+# A Debug build is always the demo, as lib/main.dart has it (`isDemo`); the
+# configuration is only known per build here, hence the generator expression.
 if(RAVEN_DEMO)
   target_compile_definitions(${BINARY_NAME} PRIVATE "RAVEN_DEMO")
+else()
+  target_compile_definitions(${BINARY_NAME} PRIVATE "$<$<CONFIG:Debug>:RAVEN_DEMO>")
 endif()
 
 # Disable Windows macros that collide with C++ standard library functions.

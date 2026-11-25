@@ -3,8 +3,9 @@ cmake_minimum_required(VERSION 3.13)
 project(runner LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
-# the on-disk name of your application.
-set(BINARY_NAME "app")
+# the on-disk name of your application. It is also the command the .deb puts
+# on $PATH (scripts/build-deb.sh), so it has to say what it is.
+set(BINARY_NAME "raven-budgeting")
 # The unique GTK application identifier for this application. See:
 # https://wiki.gnome.org/HowDoI/ChooseApplicationID
 set(APPLICATION_ID "com.tannerhathaway.app")
@@ -40,7 +41,10 @@ if(EXISTS "${FLUTTER_GENERATED_CONFIG}")
     "${FLUTTER_GENERATED_CONFIG}")
 endif()
 list(FIND DART_DEFINES "${RAVEN_DEMO_ENCODED}" RAVEN_DEMO_INDEX)
-if(NOT RAVEN_DEMO_INDEX EQUAL -1)
+# A debug build is always the demo, as lib/main.dart has it (`isDemo`). No
+# build type at all is a debug build: that is the default set further down.
+if(NOT RAVEN_DEMO_INDEX EQUAL -1 OR NOT CMAKE_BUILD_TYPE
+   OR CMAKE_BUILD_TYPE STREQUAL "Debug")
   set(APPLICATION_ID "${APPLICATION_ID}.demo")
   set(APPLICATION_NAME "Raven Demo")
 endif()
