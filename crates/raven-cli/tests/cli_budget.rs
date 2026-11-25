@@ -25,14 +25,22 @@
 
 use std::path::PathBuf;
 
-use assert_cmd::Command;
 use raven_core::db::{Db, check_all};
 use raven_core::domain::budget_calc::OnTrack;
 use raven_core::repo::budgets;
 use raven_core::repo::categories;
 use raven_core::service::budgets as budget_service;
 use raven_core::{CategoryId, Money, YearMonth};
+use std::process::Command;
 use tempfile::TempDir;
+
+/// The yearly $1,200 line the milestone is written around.
+///
+/// A sinking fund, funded by what is recorded as saved. It was Car Insurance,
+/// but that sits in a bills group, and a bill is now funded by what is spent
+/// in it (`budget_calc::funded_by_spending`), so `budget contribute` would not
+/// move it. Not Car Repair either: a test below budgets that one on its own.
+const FUND: &str = "Clothing";
 
 /// The outcome of one `raven` invocation.
 struct Run {
@@ -93,7 +101,7 @@ impl Fixture {
     }
 
     fn run(&self, args: &[&str]) -> Run {
-        let mut cmd = Command::cargo_bin("raven").expect("the raven binary must build");
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_raven"));
         cmd.arg("--db").arg(&self.db);
         let out = cmd.args(args).output().expect("run raven");
         Run {
@@ -111,13 +119,13 @@ impl Fixture {
         Db::open(&self.db).expect("reopen the database")
     }
 
-    /// The $1200-a-year insurance line the milestone is written around.
+    /// The $1200-a-year [`FUND`] line the milestone is written around.
     fn set_yearly_insurance(&self) {
         self.run(&[
             "budget",
             "set",
             "--category",
-            "Car Insurance",
+            FUND,
             "--amount",
             "1200",
             "--period",
@@ -137,15 +145,8 @@ impl Fixture {
     /// the $800.00 the milestone promises by August.
     fn contribute_on_plan(&self, months: &[&str]) {
         for month in months {
-            self.run(&[
-                "budget",
-                "contribute",
-                "--category",
-                "Car Insurance",
-                "--month",
-                month,
-            ])
-            .expect_ok("budget contribute");
+            self.run(&["budget", "contribute", "--category", FUND, "--month", month])
+                .expect_ok("budget contribute");
         }
     }
 
@@ -240,14 +241,14 @@ fn a_budget_line_that_was_set_shows_up_in_the_list() {
 
     let listed = f.run(&["budget", "list"]).expect_ok("budget list");
     assert!(
-        listed.contains("Car Insurance"),
+        listed.contains(FUND),
         "the list must name the category; got:\n{listed}"
     );
     assert_shows(&listed, "1200.00", "the budgeted amount");
 
     // And the stored shape, which the output format cannot tell us about.
     let db = f.open();
-    let insurance = category(&db, "Car Insurance");
+    let insurance = category(&db, FUND);
     let stored = budgets::for_category(&db, insurance, ym(2026, 8))
         .expect("for_category")
         .expect("the line must be in force in August");
@@ -269,7 +270,7 @@ fn budget_list_filtered_by_month_shows_only_the_lines_in_force() {
         .run(&["budget", "list", "--month", "2026-06"])
         .expect_ok("budget list --month 2026-06");
     assert!(
-        in_force.contains("Car Insurance"),
+        in_force.contains(FUND),
         "the line is in force in June; got:\n{in_force}"
     );
 
@@ -277,7 +278,7 @@ fn budget_list_filtered_by_month_shows_only_the_lines_in_force() {
         .run(&["budget", "list", "--month", "2025-12"])
         .expect_ok("budget list --month 2025-12");
     assert!(
-        !before.contains("Car Insurance"),
+        !before.contains(FUND),
         "the line starts in 2026-01 and must not be listed before that; got:\n{before}"
     );
 }
@@ -421,7 +422,7 @@ fn budget_status_shows_a_hundred_a_month_and_eight_hundred_funded_by_august() {
         .run(&["budget", "status", "--month", "2026-08"])
         .expect_ok("budget status before anything is set aside");
     assert!(
-        unfunded.contains("Car Insurance"),
+        unfunded.contains(FUND),
         "the status must name the category; got:\n{unfunded}"
     );
     assert_shows(
@@ -455,7 +456,7 @@ fn budget_status_shows_a_hundred_a_month_and_eight_hundred_funded_by_august() {
 
     // The figures themselves, where the table layout cannot get in the way.
     let db = f.open();
-    let insurance = category(&db, "Car Insurance");
+    let insurance = category(&db, FUND);
     let status =
         budget_service::budget_status_for(&db, insurance, ym(2026, 8)).expect("budget_status_for");
     let funded = status.status.as_ref().expect("a line means a status");
@@ -490,7 +491,7 @@ fn a_bare_contribution_records_the_plan_and_clear_takes_the_month_back() {
             "budget",
             "contribute",
             "--category",
-            "Car Insurance",
+            FUND,
             "--month",
             "2026-03",
         ])
@@ -502,7 +503,7 @@ fn a_bare_contribution_records_the_plan_and_clear_takes_the_month_back() {
         "budget",
         "contribute",
         "--category",
-        "Car Insurance",
+        FUND,
         "--month",
         "2026-04",
         "--amount",
@@ -511,7 +512,7 @@ fn a_bare_contribution_records_the_plan_and_clear_takes_the_month_back() {
     .expect_ok("budget contribute --amount 40");
 
     let db = f.open();
-    let insurance = category(&db, "Car Insurance");
+    let insurance = category(&db, FUND);
     let march = budget_service::budget_status_for(&db, insurance, ym(2026, 3))
         .expect("budget_status_for March");
     assert_eq!(
@@ -535,7 +536,7 @@ fn a_bare_contribution_records_the_plan_and_clear_takes_the_month_back() {
         "budget",
         "contribute",
         "--category",
-        "Car Insurance",
+        FUND,
         "--month",
         "2026-03",
         "--amount",
@@ -556,7 +557,7 @@ fn a_bare_contribution_records_the_plan_and_clear_takes_the_month_back() {
         "budget",
         "contribute",
         "--category",
-        "Car Insurance",
+        FUND,
         "--month",
         "2026-03",
         "--clear",
@@ -603,7 +604,7 @@ fn an_adjustment_changes_what_status_reports() {
         "budget",
         "adjust",
         "--category",
-        "Car Insurance",
+        FUND,
         "--month",
         "2026-08",
         "--amount",
@@ -627,7 +628,7 @@ fn an_adjustment_changes_what_status_reports() {
     );
 
     let db = f.open();
-    let insurance = category(&db, "Car Insurance");
+    let insurance = category(&db, FUND);
     let status =
         budget_service::budget_status_for(&db, insurance, ym(2026, 8)).expect("budget_status_for");
     let funded = status.status.as_ref().expect("status");
@@ -656,7 +657,7 @@ fn a_negative_adjustment_moves_money_out_of_an_envelope() {
         "budget",
         "adjust",
         "--category",
-        "Car Insurance",
+        FUND,
         "--month",
         "2026-08",
         "--amount",
@@ -667,7 +668,7 @@ fn a_negative_adjustment_moves_money_out_of_an_envelope() {
     .expect_ok("budget adjust with a negative amount");
 
     let db = f.open();
-    let insurance = category(&db, "Car Insurance");
+    let insurance = category(&db, FUND);
     let status =
         budget_service::budget_status_for(&db, insurance, ym(2026, 8)).expect("budget_status_for");
     let funded = status.status.as_ref().expect("status");
@@ -750,7 +751,7 @@ fn the_two_report_bases_differ_in_march_and_agree_in_total() {
         "--total",
         "1200.00",
         "--category",
-        "Car Insurance",
+        FUND,
     ])
     .expect_ok("add the premium");
 
@@ -803,7 +804,7 @@ fn report_without_a_basis_uses_amortized() {
         "--total",
         "1200.00",
         "--category",
-        "Car Insurance",
+        FUND,
     ])
     .expect_ok("add the premium");
 
@@ -937,7 +938,7 @@ fn the_whole_budget_path_leaves_the_database_healthy() {
         "--total",
         "1200.00",
         "--category",
-        "Car Insurance",
+        FUND,
     ])
     .expect_ok("add");
     f.run(&[

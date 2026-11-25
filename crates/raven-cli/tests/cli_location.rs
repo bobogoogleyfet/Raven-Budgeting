@@ -9,9 +9,9 @@
 
 use std::path::PathBuf;
 
-use assert_cmd::Command;
 use raven_core::db::Db;
 use raven_core::repo::locations;
+use std::process::Command;
 use tempfile::TempDir;
 
 struct Fixture {
@@ -31,7 +31,7 @@ impl Fixture {
     /// Returns (success, stdout + stderr). Which stream a diagnostic lands on
     /// is a formatting choice; the user reads both.
     fn run(&self, args: &[&str]) -> (bool, String) {
-        let mut cmd = Command::cargo_bin("raven").expect("the raven binary must build");
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_raven"));
         cmd.arg("--db").arg(&self.db);
         let out = cmd.args(args).output().expect("run raven");
         (
@@ -161,9 +161,9 @@ fn closing_the_pipe_early_is_not_an_error() {
     use std::process::{Command as Proc, Stdio};
 
     let f = Fixture::new();
-    let bin = assert_cmd::cargo::cargo_bin("raven");
+    let bin = env!("CARGO_BIN_EXE_raven");
 
-    let mut child = Proc::new(&bin)
+    let mut child = Proc::new(bin)
         .arg("--db")
         .arg(&f.db)
         .arg("categories")

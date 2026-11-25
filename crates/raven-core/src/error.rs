@@ -53,7 +53,7 @@ pub enum CoreError {
 
     /// The schema could not be brought to the latest version.
     #[error("database migration failed: {0}")]
-    Migration(#[from] rusqlite_migration::Error),
+    Migration(String),
 
     /// The spreadsheet writer refused a cell, a range, or a table.
     ///

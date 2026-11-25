@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-use assert_cmd::Command;
+use std::process::Command;
 use tempfile::TempDir;
 
 /// The bytes at the start of every zip, and therefore of every xlsx.
@@ -67,7 +67,7 @@ impl Fixture {
     }
 
     fn run(&self, args: &[&str]) -> Run {
-        let mut cmd = Command::cargo_bin("raven").expect("the raven binary must build");
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_raven"));
         cmd.arg("--db").arg(&self.db);
         let out = cmd.args(args).output().expect("run raven");
         Run {

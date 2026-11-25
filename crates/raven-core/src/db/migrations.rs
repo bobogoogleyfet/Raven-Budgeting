@@ -1,10 +1,8 @@
 //! Schema migrations, versioned by `PRAGMA user_version`.
 //!
-//! Every migration file is listed **explicitly** below. The `from-directory`
-//! feature of `rusqlite_migration` would do this by globbing, but it pulls in
-//! `include_dir` and it hides the ordering in the filesystem, where a rename
-//! silently reorders the schema. A literal list is three extra characters per
-//! migration and it is reviewable in a diff.
+//! Every migration file is listed **explicitly** below. Globbing a directory
+//! would hide the ordering in the filesystem, where a rename silently reorders
+//! the schema. A literal list is reviewable in a diff.
 //!
 //! # Shipped migrations are immutable
 //!
@@ -14,9 +12,9 @@
 //! [`MIGRATION_SOURCES`] is public so the test suite can hash each one and
 //! fail loudly if that rule is broken.
 
-use std::sync::LazyLock;
+use rusqlite::Connection;
 
-use rusqlite_migration::{M, Migrations};
+use crate::error::{CoreError, Result};
 
 /// Every shipped migration, as `(file name, SQL)`, in application order.
 ///
@@ -63,25 +61,56 @@ pub const MIGRATION_SOURCES: &[(&str, &str)] = &[
 /// The `user_version` a fully migrated database reports.
 pub const SCHEMA_VERSION: usize = MIGRATION_SOURCES.len();
 
-/// The migration set applied by [`crate::db::Db::open`].
-pub static MIGRATIONS: LazyLock<Migrations<'static>> = LazyLock::new(|| {
-    Migrations::new(
-        MIGRATION_SOURCES
-            .iter()
-            .map(|(_, sql)| M::up(sql))
-            .collect(),
-    )
-});
+/// Brings the database to [`SCHEMA_VERSION`], or leaves it untouched on error.
+///
+/// `user_version` counts the migrations applied. Everything pending runs in one
+/// transaction, so a failure part-way cannot leave a half-migrated file.
+pub fn migrate(conn: &mut Connection) -> Result<()> {
+    let current: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let current = current as usize;
+    if current > SCHEMA_VERSION {
+        return Err(CoreError::Migration(format!(
+            "the database is at schema version {current}, newer than this build's {SCHEMA_VERSION}"
+        )));
+    }
+    if current == SCHEMA_VERSION {
+        return Ok(());
+    }
+
+    let tx = conn.transaction()?;
+    for (name, sql) in &MIGRATION_SOURCES[current..] {
+        tx.execute_batch(sql)
+            .map_err(|e| CoreError::Migration(format!("{name}: {e}")))?;
+    }
+    tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
+    tx.commit()?;
+    Ok(())
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn the_migration_set_is_internally_valid() {
-        // Catches malformed SQL and a down-migration that does not undo its
-        // up-migration, without needing a database.
-        MIGRATIONS.validate().expect("migrations are valid");
+    fn a_database_from_a_newer_build_is_refused() {
+        let mut conn = Connection::open_in_memory().expect("in-memory database");
+        conn.execute_batch(&format!("PRAGMA user_version = {}", SCHEMA_VERSION + 1))
+            .expect("set user_version");
+        assert!(matches!(migrate(&mut conn), Err(CoreError::Migration(_))));
+    }
+
+    #[test]
+    fn a_failed_migration_rolls_everything_back() {
+        // 001 creates tables that 002 onward expect, so starting at 1 on an
+        // empty database has to fail, and has to leave user_version alone.
+        let mut conn = Connection::open_in_memory().expect("in-memory database");
+        conn.pragma_update(None, "user_version", 1)
+            .expect("set user_version");
+        assert!(matches!(migrate(&mut conn), Err(CoreError::Migration(_))));
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("read user_version");
+        assert_eq!(version, 1);
     }
 
     #[test]

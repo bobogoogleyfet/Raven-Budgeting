@@ -14,12 +14,12 @@
 
 use std::path::PathBuf;
 
-use assert_cmd::Command;
 use raven_core::Money;
 use raven_core::db::{Db, check_all};
 use raven_core::repo::transactions::TxnFilter;
 use raven_core::repo::{categories, merchants, transactions};
 use raven_core::{CategoryGroupId, TxnId};
+use std::process::Command;
 use tempfile::TempDir;
 
 /// The outcome of one `raven` invocation.
@@ -68,7 +68,7 @@ impl Fixture {
     }
 
     fn run(&self, args: &[&str]) -> Run {
-        let mut cmd = Command::cargo_bin("raven").expect("the raven binary must build");
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_raven"));
         cmd.arg("--db").arg(&self.db);
         let out = cmd.args(args).output().expect("run raven");
         Run {

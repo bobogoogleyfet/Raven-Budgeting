@@ -19,8 +19,8 @@ use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use assert_cmd::Command;
 use raven_core::sync::relay::credentials;
+use std::process::Command;
 use tempfile::TempDir;
 
 /// A phrase of the kind `raven sync invite` generates. The relay accepts no
@@ -378,7 +378,7 @@ impl Device {
 
     /// [`Self::run_with`], choosing the relay key in the environment too.
     fn run_keyed(&self, args: &[&str], phrase: Option<&str>, claim_key: Option<&str>) -> Run {
-        let mut cmd = Command::cargo_bin("raven").expect("the raven binary must build");
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_raven"));
         cmd.arg("--db").arg(&self.db).args(args);
         if args.first() == Some(&"sync")
             && matches!(args.get(1), Some(&("push" | "pull" | "invite" | "join")))
@@ -769,7 +769,7 @@ fn a_device_with_work_of_its_own_is_refused_before_anything_is_fetched() {
 #[test]
 fn the_relay_can_come_from_the_environment() {
     let h = Household::new();
-    let mut cmd = Command::cargo_bin("raven").expect("build");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_raven"));
     let out = cmd
         .arg("--db")
         .arg(&h.laptop.db)
@@ -782,7 +782,7 @@ fn the_relay_can_come_from_the_environment() {
     assert!(out.status.success(), "{out:?}");
     assert!(h.relay.has_invite());
 
-    let mut cmd = Command::cargo_bin("raven").expect("build");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_raven"));
     let out = cmd
         .arg("--db")
         .arg(&h.laptop.db)

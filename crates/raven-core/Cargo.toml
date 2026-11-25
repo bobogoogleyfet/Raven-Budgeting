@@ -16,7 +16,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 chrono.workspace = true
 rusqlite.workspace = true
-rusqlite_migration.workspace = true
 uuid.workspace = true
 rust_xlsxwriter.workspace = true
 csv.workspace = true
@@ -45,6 +44,9 @@ getrandom = { version = "0.2", features = ["js"] }
 # rust_xlsxwriter stamps each workbook's creation time from `SystemTime::now`,
 # which panics in a browser. `wasm` makes it ask JavaScript's `Date` instead.
 rust_xlsxwriter = { workspace = true, features = ["wasm"] }
+# uuid v7 draws its random bits from the OS, and in a browser that is
+# `crypto.getRandomValues`, only with this feature.
+uuid = { workspace = true, features = ["js"] }
 
 [lints.rust]
 unsafe_code = "forbid"

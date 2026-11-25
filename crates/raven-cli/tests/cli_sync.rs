@@ -23,8 +23,8 @@
 
 use std::path::{Path, PathBuf};
 
-use assert_cmd::Command;
 use raven_core::db::Db;
+use std::process::Command;
 use tempfile::TempDir;
 
 /// The phrase both devices share. Any real one would be longer; this one is
@@ -97,7 +97,7 @@ impl Device {
     }
 
     fn invoke(&self, args: &[&str], phrase: Option<&str>) -> Run {
-        let mut cmd = Command::cargo_bin("raven").expect("the raven binary must build");
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_raven"));
         cmd.arg("--db").arg(&self.db);
         match phrase {
             Some(phrase) => cmd.env("RAVEN_SYNC_PHRASE", phrase),

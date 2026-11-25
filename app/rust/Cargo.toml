@@ -42,7 +42,7 @@ ureq.workspace = true
 # this every `log::` call from Rust vanishes on the platform we develop on.
 # Not in the browser, where the bridge's console logger is the one that works
 # and this one, installed first, would take its place and write to nowhere.
-env_logger = "0.11"
+env_logger = { version = "0.11", default-features = false }
 
 # The browser build: `wasm32-unknown-unknown` is the only wasm target the app
 # ships to, and the only one with a browser around it.

@@ -11,12 +11,6 @@ members = [
 
 [workspace.package]
 edition = "2024"
-# Raised from 1.88 at M2: rusqlite_migration 2.6 declares rust-version 1.95.
-# Leaving 1.88 here is not harmless — under resolver "3" cargo prefers
-# dependency versions compatible with the declared MSRV, so an understated
-# value invites a silent downgrade to rusqlite_migration 2.5, which wants
-# rusqlite ^0.39 and therefore a *second* libsqlite3-sys and a duplicate-symbol
-# link failure. The toolchain is pinned to 1.97.1 in rust-toolchain.toml.
 rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/bobogoogleyfet/Raven-Budgeting"
@@ -27,18 +21,14 @@ raven-core = { path = "crates/raven-core" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 thiserror = "2.0.20"
-chrono = { version = "0.4.45", default-features = false, features = ["std", "clock", "serde"] }
-uuid = { version = "1.24", features = ["v7", "serde"] }
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
+uuid = { version = "1.24", features = ["v7"] }
 
-# rusqlite 0.40 <-> rusqlite_migration 2.6 is the ONLY valid pair.
-# 2.5 requires rusqlite ^0.39; a mismatch pulls two libsqlite3-sys versions
-# and fails to link with duplicate sqlite3_* symbols.
-rusqlite = { version = "0.40", features = ["bundled", "chrono", "uuid", "backup"] }
-rusqlite_migration = "2.6"
+rusqlite = { version = "0.40", features = ["bundled", "chrono", "backup"] }
 
 # NEVER enable the "zlib" feature: it pulls a C compiler dependency and breaks
 # the aarch64-linux-android / aarch64-apple-ios builds.
-rust_xlsxwriter = { version = "0.97.1", default-features = false, features = ["chrono", "serde"] }
+rust_xlsxwriter = { version = "0.97.1", default-features = false, features = ["chrono"] }
 csv = "1.4"
 
 # Reading the Utah Tax Commission's quarterly rate workbook. Both are already
@@ -82,17 +72,10 @@ ureq = { version = "3.4", default-features = false, features = ["rustls"] }
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc", "getrandom"] }
 # Argon2id turns a phrase a person can repeat over the phone into a key. A
 # plain hash would let anyone with the file try a billion phrases a second.
-argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash"] }
-tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 
 proptest = "1.11"
-insta = "1.48"
 tempfile = "3.27"
-# CLI black-box tests. `assert_cmd` locates the built `raven` binary itself, so
-# the tests exercise the real argument parsing rather than a library shim.
-assert_cmd = "2.0"
-predicates = "3.1"
 
 # The bridge turns a Rust panic into a Dart `PanicException` by catching the
 # unwind, and the generated FFI decoders contain their own `unwrap()`s. Under

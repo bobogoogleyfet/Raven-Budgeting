@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use assert_cmd::Command;
+use std::process::Command;
 use tempfile::TempDir;
 
 struct DataDir {
@@ -33,7 +33,7 @@ impl DataDir {
     /// `raven` with this directory as `$XDG_DATA_HOME`, and nothing else in
     /// the environment that could name a database.
     fn raven(&self) -> Command {
-        let mut cmd = Command::cargo_bin("raven").expect("the raven binary must build");
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_raven"));
         cmd.env_remove("RAVEN_DB")
             .env("XDG_DATA_HOME", self.dir.path())
             .env("HOME", self.dir.path());

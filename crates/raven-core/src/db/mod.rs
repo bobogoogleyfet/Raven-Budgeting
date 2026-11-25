@@ -18,8 +18,8 @@
 //! * `journal_mode = WAL` **must** go through [`rusqlite::Connection::pragma_update`].
 //!   `execute()` fails with `ExecuteReturnedResults` because this particular
 //!   PRAGMA reports the resulting mode as a row.
-//! * `foreign_keys = ON` **must** be set before [`migrations::MIGRATIONS`]
-//!   runs. It is a no-op inside a transaction, and `to_latest()` opens one, so
+//! * `foreign_keys = ON` **must** be set before [`migrations::migrate`]
+//!   runs. It is a no-op inside a transaction, and `migrate` opens one, so
 //!   setting it afterwards leaves the connection with foreign keys *off* and
 //!   every `REFERENCES` clause in the schema decorative.
 //!
@@ -56,7 +56,7 @@ use uuid::Uuid;
 use crate::error::{CoreError, Result};
 
 pub use integrity::{InvariantViolation, Severity, check_all};
-pub use migrations::{MIGRATION_SOURCES, MIGRATIONS, SCHEMA_VERSION};
+pub use migrations::{MIGRATION_SOURCES, SCHEMA_VERSION, migrate};
 pub use relocate::move_legacy_database;
 pub use seed::seed_defaults;
 
@@ -126,7 +126,7 @@ impl Db {
             self.conn.pragma_update(None, "journal_mode", "WAL")?;
         }
 
-        // Before to_latest(). Inside a transaction this is ignored outright.
+        // Before migrating. Inside a transaction this is ignored outright.
         self.conn.pragma_update(None, "foreign_keys", "ON")?;
 
         self.conn
@@ -134,7 +134,7 @@ impl Db {
 
         self.conn.busy_timeout(BUSY_TIMEOUT)?;
 
-        MIGRATIONS.to_latest(&mut self.conn)?;
+        migrate(&mut self.conn)?;
 
         // Before anything can write, and that ordering is the whole point.
         // The change-log triggers stamp every write with this device's name,

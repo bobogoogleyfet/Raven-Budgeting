@@ -6,12 +6,12 @@ mod common;
 
 use common::{pragma_i64, pragma_string};
 use raven_core::db::Db;
-use raven_core::db::migrations::{MIGRATION_SOURCES, MIGRATIONS, SCHEMA_VERSION};
+use raven_core::db::migrations::{MIGRATION_SOURCES, SCHEMA_VERSION};
 use sha2::{Digest, Sha256};
 
 /// SHA-256 of every migration that has ever shipped, in apply order.
 ///
-/// WHY THIS EXISTS: `rusqlite_migration` records progress in
+/// WHY THIS EXISTS: `migrate` records progress in
 /// `PRAGMA user_version` — a counter, not a content hash. If you edit
 /// `001_init.sql` after it has been applied somewhere, a *fresh* database gets
 /// the new text while every existing database keeps the old, and both report
@@ -76,7 +76,7 @@ const MIGRATION_HASHES: &[(&str, &str)] = &[
     ),
 ];
 
-/// `PRAGMA user_version` after `to_latest()`. `rusqlite_migration` sets it to
+/// `PRAGMA user_version` after migrating. `migrate` sets it to
 /// the number of applied migrations, so this must track `MIGRATION_HASHES`.
 /// `raven doctor` prints it.
 const EXPECTED_USER_VERSION: i64 = 11;
@@ -91,13 +91,6 @@ fn sha256_hex(bytes: &str) -> String {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn migration_set_is_internally_valid() {
-    MIGRATIONS
-        .validate()
-        .expect("MIGRATIONS.validate() — a migration is malformed or out of order");
-}
-
-#[test]
 fn fresh_database_migrates_to_the_expected_user_version() {
     let db = Db::open_in_memory().expect("open_in_memory");
     assert_eq!(
@@ -109,7 +102,7 @@ fn fresh_database_migrates_to_the_expected_user_version() {
 
 #[test]
 fn user_version_matches_the_number_of_shipped_migrations() {
-    // rusqlite_migration's user_version *is* the count of applied migrations.
+    // user_version *is* the count of applied migrations.
     // If these disagree, either a migration was added without bumping the
     // expectation or one is not being applied at all.
     assert_eq!(
@@ -242,7 +235,7 @@ fn file_backed_database_uses_wal_journal_mode() {
 #[test]
 fn foreign_keys_are_enforced_on_an_open_connection() {
     // LOAD-BEARING. `PRAGMA foreign_keys` is a no-op inside a transaction and
-    // SQLite reports no error when it is ignored. `to_latest()` runs in a
+    // SQLite reports no error when it is ignored. `migrate` runs in a
     // transaction, so setting the pragma after migrating leaves FK enforcement
     // silently OFF for the life of the connection — and every FK test in
     // schema.rs would pass vacuously. This asserts the ordering directly.
