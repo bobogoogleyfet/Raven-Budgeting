@@ -887,10 +887,90 @@ fn from_now_on_changes_the_amount_and_keeps_the_rest() {
     // And spending is measured against the new figure in the month itself.
     spend_on(&db, "2026-08-10", groceries, 65_000);
     let status = service::budget_status(&db, ym(2026, 8)).expect("status");
-    let row = status.iter().find(|r| r.category_id == groceries).expect("row");
+    let row = status
+        .iter()
+        .find(|r| r.category_id == groceries)
+        .expect("row");
     let spend = row.status.as_ref().expect("budgeted").spend;
     assert_eq!(spend.budgeted.cents(), 70_000);
     assert_eq!(spend.overspent_by, Money::ZERO);
+}
+
+/// Tithing, budgeted from October, and December's budget already changed —
+/// the state in which November could not be corrected at all.
+fn changed_again_in_december(db: &Db) -> CategoryId {
+    let tithing = cat(db, "Gifts");
+    set_line(db, &record(tithing, Period::Monthly, (2026, 10), 50_000));
+    service::change_budget_amount(db, tithing, ym(2026, 12), m(60_000)).expect("december on");
+    tithing
+}
+
+#[test]
+fn an_earlier_month_can_be_changed_alone_after_a_later_one_was() {
+    let db = seeded_db();
+    let tithing = changed_again_in_december(&db);
+
+    service::set_budget_for_month(&db, tithing, ym(2026, 11), m(55_000)).expect("november");
+
+    assert_eq!(
+        amount_in(&db, tithing, ym(2026, 10)).map(|a| a.0),
+        Some(50_000)
+    );
+    assert_eq!(
+        amount_in(&db, tithing, ym(2026, 11)).map(|a| a.0),
+        Some(55_000)
+    );
+    assert_eq!(
+        amount_in(&db, tithing, ym(2026, 12)).map(|a| a.0),
+        Some(60_000)
+    );
+}
+
+#[test]
+fn from_an_earlier_month_on_replaces_the_later_change_rather_than_refusing() {
+    // "November and future months" used to collide with December's line and
+    // refuse the whole change. December is a future month; it takes the figure.
+    let db = seeded_db();
+    let tithing = changed_again_in_december(&db);
+
+    service::change_budget_amount(&db, tithing, ym(2026, 11), m(55_000)).expect("november on");
+
+    assert_eq!(
+        amount_in(&db, tithing, ym(2026, 10)).map(|a| a.0),
+        Some(50_000)
+    );
+    assert_eq!(
+        amount_in(&db, tithing, ym(2026, 11)).map(|a| a.0),
+        Some(55_000)
+    );
+    assert_eq!(
+        amount_in(&db, tithing, ym(2027, 3)).map(|a| a.0),
+        Some(55_000)
+    );
+}
+
+#[test]
+fn the_budget_editor_from_an_earlier_month_on_replaces_the_later_change_too() {
+    let db = seeded_db();
+    let tithing = changed_again_in_december(&db);
+    // A one-month figure further out is a later line as well.
+    service::set_budget_for_month(&db, tithing, ym(2027, 2), m(90_000)).expect("february");
+
+    let mut rec = record(tithing, Period::Monthly, (2026, 11), 55_000);
+    rec.rollover = false;
+    service::set_budget(&db, &rec).expect("november on");
+
+    assert_eq!(
+        amount_in(&db, tithing, ym(2026, 10)).map(|a| a.0),
+        Some(50_000)
+    );
+    for month in [ym(2026, 11), ym(2026, 12), ym(2027, 2), ym(2027, 6)] {
+        assert_eq!(
+            amount_in(&db, tithing, month).map(|a| a.0),
+            Some(55_000),
+            "{month}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -928,11 +1008,16 @@ fn a_yearly_bill_is_funded_by_the_expenses_filed_under_it() {
     assert_eq!(status.monthly_contribution, m(10_000));
 
     // May, the last month paid: exactly on schedule.
-    let may = status_in(&db, insurance, ym(2026, 5)).status.expect("budgeted");
+    let may = status_in(&db, insurance, ym(2026, 5))
+        .status
+        .expect("budgeted");
     assert_eq!(may.on_track, OnTrack::OnTrack);
 
     // The month's set-aside is that month's spending.
-    assert_eq!(status_in(&db, insurance, ym(2026, 3)).spent_this_month, m(10_000));
+    assert_eq!(
+        status_in(&db, insurance, ym(2026, 3)).spent_this_month,
+        m(10_000)
+    );
 }
 
 #[test]
@@ -942,7 +1027,9 @@ fn a_yearly_bill_paid_ahead_reads_ahead() {
     set_line(&db, &record(insurance, Period::Yearly, (2026, 1), 120_000));
     spend_on(&db, "2026-01-05", insurance, 30_000);
 
-    let status = status_in(&db, insurance, ym(2026, 2)).status.expect("budgeted");
+    let status = status_in(&db, insurance, ym(2026, 2))
+        .status
+        .expect("budgeted");
     assert_eq!(status.funded_balance, m(30_000));
     assert_eq!(status.on_track, OnTrack::Ahead(m(10_000)));
 }
@@ -956,7 +1043,9 @@ fn a_yearly_sinking_fund_outside_bills_is_still_funded_by_what_is_saved() {
     set_line(&db, &record(travel, Period::Yearly, (2026, 1), 120_000));
     spend_on(&db, "2026-01-05", travel, 10_000);
 
-    let status = status_in(&db, travel, ym(2026, 1)).status.expect("budgeted");
+    let status = status_in(&db, travel, ym(2026, 1))
+        .status
+        .expect("budgeted");
     assert_eq!(status.funded_balance, m(-10_000));
     assert_eq!(status.on_track, OnTrack::Behind(m(20_000)));
 }

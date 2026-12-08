@@ -21,6 +21,7 @@ Future<List<Sent>> pump(
   Superseded result =
       const Superseded(restated: false, closedAfter: null),
   Object? error,
+  List<Sent>? sentForMonth,
 }) async {
   final sent = <Sent>[];
   tester.view.physicalSize = const Size(900, 1000);
@@ -43,6 +44,11 @@ Future<List<Sent>> pump(
             if (error != null) throw error;
             sent.add(Sent(categoryId, amount, period, month));
             return result;
+          },
+          saveForMonth: (categoryId, amount, month) async {
+            sentForMonth?.add(
+              Sent(categoryId, amount, BudgetPeriod.monthly, month),
+            );
           },
         ),
       ),
@@ -157,6 +163,52 @@ void main() {
         'Gas',
       ),
       'Budgeted Gas. The previous budget now ends July 2026.',
+    );
+  });
+
+  testWidgets('just this month sets that month alone', (tester) async {
+    final forMonth = <Sent>[];
+    final sent = await pump(tester, sentForMonth: forMonth);
+    await choose(tester, 'Groceries');
+    await tester.enterText(find.byType(TextField), '25000');
+    await tester.tap(find.byKey(const ValueKey('budget-just-this-month')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('keep the budget they had'), findsOneWidget);
+
+    await tester.tap(find.text('Save budget'));
+    await tester.pumpAndSettle();
+
+    expect(sent, isEmpty, reason: 'not from this month on');
+    expect(forMonth, hasLength(1));
+    expect(forMonth.single.categoryId, 1);
+    expect(forMonth.single.amount.value, 25000);
+    expect(forMonth.single.month, '2026-08');
+  });
+
+  testWidgets('from this month on is still what saving does by default',
+      (tester) async {
+    final forMonth = <Sent>[];
+    final sent = await pump(tester, sentForMonth: forMonth);
+    await choose(tester, 'Groceries');
+    await tester.enterText(find.byType(TextField), '25000');
+    await tester.tap(find.text('Save budget'));
+    await tester.pumpAndSettle();
+
+    expect(sent, hasLength(1));
+    expect(forMonth, isEmpty);
+  });
+
+  test('a one-month budget says so', () {
+    expect(
+      budgetOutcome(
+        const Superseded(
+          restated: false,
+          closedAfter: null,
+          onlyMonth: '2026-11',
+        ),
+        'Tithing',
+      ),
+      'Budgeted Tithing for November 2026 only.',
     );
   });
 }

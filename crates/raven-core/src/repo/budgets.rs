@@ -272,7 +272,12 @@ pub struct Superseded {
 /// than the original.
 pub fn supersede(db: &Db, rec: &BudgetLineRecord) -> Result<Superseded> {
     validate(rec)?;
-    db.with_tx(|tx| {
+    db.with_tx(|tx| supersede_in(tx, rec))
+}
+
+/// [`supersede`], inside the caller's transaction. The caller validates.
+fn supersede_in(tx: &Transaction<'_>, rec: &BudgetLineRecord) -> Result<Superseded> {
+    {
         let covering = covering_line(tx, rec.category_id, rec.period_start)?;
         let mut rec = rec.clone();
         let mut outcome = Superseded {
@@ -306,7 +311,7 @@ pub fn supersede(db: &Db, rec: &BudgetLineRecord) -> Result<Superseded> {
         ensure_no_overlap(tx, &rec)?;
         outcome.id = write(tx, &rec)?;
         Ok(outcome)
-    })
+    }
 }
 
 /// Change a category's budget amount from `from` onward, keeping everything
@@ -316,20 +321,90 @@ pub fn supersede(db: &Db, rec: &BudgetLineRecord) -> Result<Superseded> {
 /// wrong: the figure changes, the kind of budget does not. A category with no
 /// budget in force gets a plain monthly one. Built on [`supersede`], so the
 /// months before `from` keep the figure they had.
+///
+/// "And after" means after: a line that starts later — next month's budget
+/// changed already, a one-month figure for a birthday — is retired, so the
+/// new figure holds for every month from `from` on, as the user was told it
+/// would. Left in place, it overlapped the new open-ended line and the whole
+/// change was refused, so a past month could not be corrected at all once a
+/// later one had been. Archived rather than deleted, like every retired line.
+///
+/// Nothing in force at `from` but a line starting later takes that line's
+/// period and carry-over, so a yearly budget corrected from an earlier month
+/// is still a yearly budget.
 pub fn change_amount_from(
     db: &Db,
     category_id: CategoryId,
     from: YearMonth,
     amount: Money,
 ) -> Result<Superseded> {
-    let current = for_category(db, category_id, from)?;
-    let rec = match current {
+    db.with_tx(|tx| {
+        let current = match covering_line(tx, category_id, from)? {
+            Some(line) => Some(line),
+            None => first_line_after(tx, category_id, from)?,
+        };
+        let rec = amount_from_record(current.as_ref(), category_id, from, amount);
+        validate(&rec)?;
+        retire_after(tx, category_id, from)?;
+        supersede_in(tx, &rec)
+    })
+}
+
+/// Set a category's budget from `rec.period_start` on, for every month after
+/// it too: [`supersede`], with any line starting later retired first, for the
+/// same reason as [`change_amount_from`]. What the budget editor's "from this
+/// month onward" means.
+pub fn set_from(db: &Db, rec: &BudgetLineRecord) -> Result<Superseded> {
+    validate(rec)?;
+    db.with_tx(|tx| {
+        retire_after(tx, rec.category_id, rec.period_start)?;
+        supersede_in(tx, rec)
+    })
+}
+
+/// Archive every live line for a category that starts after `ym`.
+fn retire_after(tx: &Transaction<'_>, category_id: CategoryId, ym: YearMonth) -> Result<()> {
+    tx.execute(
+        "UPDATE budget_line
+            SET archived_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                updated_at  = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+          WHERE category_id = ?1 AND archived_at IS NULL AND period_start > ?2",
+        params![category_id, ym],
+    )?;
+    Ok(())
+}
+
+/// The earliest live line for a category starting after `ym`.
+fn first_line_after(
+    tx: &Transaction<'_>,
+    category_id: CategoryId,
+    ym: YearMonth,
+) -> Result<Option<StoredBudgetLine>> {
+    let sql = format!(
+        "{SELECT_LINE} WHERE b.archived_at IS NULL AND b.category_id = ?1
+                         AND b.period_start > ?2
+                       ORDER BY b.period_start LIMIT 1"
+    );
+    let mut stmt = tx.prepare(&sql)?;
+    let mut rows = stmt.query_map(params![category_id, ym], map_line)?;
+    rows.next().transpose().map_err(CoreError::Sqlite)
+}
+
+/// The line [`change_amount_from`] writes: `existing` with a new figure from
+/// `from` on, or a plain monthly budget when there is nothing to keep.
+fn amount_from_record(
+    current: Option<&StoredBudgetLine>,
+    category_id: CategoryId,
+    from: YearMonth,
+    amount: Money,
+) -> BudgetLineRecord {
+    match current {
         Some(existing) => BudgetLineRecord {
             id: None,
             period_start: from,
             period_end: None,
             amount,
-            ..record_of(&existing)
+            ..record_of(existing)
         },
         None => BudgetLineRecord {
             id: None,
@@ -341,8 +416,7 @@ pub fn change_amount_from(
             rollover: false,
             notes: None,
         },
-    };
-    supersede(db, &rec)
+    }
 }
 
 /// Set a category's budget for `month` alone; the months either side keep

@@ -699,7 +699,11 @@ Future<rust_rates.RefreshDto> installRateWorkbook(Uint8List bytes) =>
 
 /// What setting a budget did.
 class Superseded {
-  const Superseded({required this.restated, required this.closedAfter});
+  const Superseded({
+    required this.restated,
+    required this.closedAfter,
+    this.onlyMonth,
+  });
 
   /// True when a line already starting that month was restated in place.
   final bool restated;
@@ -707,6 +711,10 @@ class Superseded {
   /// The last month the previous line now applies to, when one was closed to
   /// make room for this.
   final String? closedAfter;
+
+  /// The month, as `YYYY-MM`, when the budget was set for that month alone
+  /// and the months either side kept theirs.
+  final String? onlyMonth;
 }
 
 /// How often a budgeted amount comes due.

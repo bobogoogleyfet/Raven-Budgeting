@@ -4,6 +4,7 @@ import '../api.dart';
 import '../dates.dart';
 import '../money.dart';
 import '../widgets/cents_field.dart';
+import 'adjust_budget_dialog.dart' show BudgetChange;
 import 'new_category_dialog.dart';
 
 typedef BudgetSetter = Future<Superseded> Function({
@@ -28,6 +29,7 @@ class SetBudgetDialog extends StatefulWidget {
     required this.categories,
     required this.month,
     this.save = setBudget,
+    this.saveForMonth = setBudgetForMonth,
     this.initialCategoryId,
     this.canAddCategory = true,
   });
@@ -38,6 +40,10 @@ class SetBudgetDialog extends StatefulWidget {
   final String month;
 
   final BudgetSetter save;
+
+  /// Sets a monthly budget for [month] alone, for "Just this month".
+  final BudgetChange saveForMonth;
+
   final int? initialCategoryId;
 
   /// Whether the category list can be added to from here. Off in tests that
@@ -53,6 +59,14 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
   late int? _categoryId = widget.initialCategoryId;
   late List<CategoryDto> _categories = widget.categories;
   BudgetPeriod _period = BudgetPeriod.monthly;
+
+  /// "Just this month" rather than "this month and future months". Off by
+  /// default, so saving does what it always did unless asked otherwise. A
+  /// month on its own only makes sense for a monthly budget: a yearly one is
+  /// one target for its whole cycle.
+  bool _justThisMonth = false;
+  bool get _oneMonth => _justThisMonth && _period == BudgetPeriod.monthly;
+
   bool _saving = false;
   String? _problem;
 
@@ -96,12 +110,22 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
       _problem = null;
     });
     try {
-      final result = await widget.save(
-        categoryId: categoryId,
-        amount: amount,
-        period: _period,
-        month: widget.month,
-      );
+      final Superseded result;
+      if (_oneMonth) {
+        await widget.saveForMonth(categoryId, amount, widget.month);
+        result = Superseded(
+          restated: false,
+          closedAfter: null,
+          onlyMonth: widget.month,
+        );
+      } else {
+        result = await widget.save(
+          categoryId: categoryId,
+          amount: amount,
+          period: _period,
+          month: widget.month,
+        );
+      }
       if (mounted) Navigator.of(context).pop(result);
     } catch (error) {
       if (mounted) {
@@ -140,8 +164,9 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
                       for (final category in _categories)
                         DropdownMenuItem<int>(
                           value: category.id,
-                          child:
-                              Text('${category.groupName} / ${category.name}'),
+                          child: Text(
+                            '${category.groupName} / ${category.name}',
+                          ),
                         ),
                     ],
                     onChanged: (id) => setState(() => _categoryId = id),
@@ -180,24 +205,56 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
               onSelectionChanged: (chosen) =>
                   setState(() => _period = chosen.first),
             ),
+            if (_period == BudgetPeriod.monthly) ...[
+              const SizedBox(height: 8),
+              RadioGroup<bool>(
+                groupValue: _justThisMonth,
+                onChanged: (value) {
+                  if (value != null) setState(() => _justThisMonth = value);
+                },
+                child: Column(
+                  children: [
+                    RadioListTile<bool>(
+                      key: const ValueKey('budget-from-month-on'),
+                      value: false,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        '${monthLabel(widget.month)} and future months',
+                      ),
+                    ),
+                    RadioListTile<bool>(
+                      key: const ValueKey('budget-just-this-month'),
+                      value: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text('Just ${monthLabel(widget.month)}'),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 8),
             Text(
-              _period == BudgetPeriod.yearly
+              _oneMonth
+                  ? 'Only ${monthLabel(widget.month)} changes. The months '
+                        'before and after keep the budget they had.'
+                  : _period == BudgetPeriod.yearly
                   // The whole bill, saved for in twelve parts — which is what
                   // keeps an annual insurance premium from wrecking one month.
                   ? 'The whole year’s amount. It is saved for across twelve '
-                      r'months, so a $1,200 bill is about $100 a month.'
+                        r'months, so a $1,200 bill is about $100 a month.'
                   : 'From ${monthLabel(widget.month)} onward. Earlier months '
-                      'keep the budget they had.',
-              style: theme.textTheme.bodySmall
-                  ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                        'keep the budget they had.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
             ),
             if (_problem != null) ...[
               const SizedBox(height: 12),
               Text(
                 _problem!,
-                style: theme.textTheme.bodyMedium
-                    ?.copyWith(color: theme.colorScheme.error),
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.error,
+                ),
               ),
             ],
           ],
@@ -219,6 +276,9 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
 
 /// What to say after a budget is set.
 String budgetOutcome(Superseded result, String category) {
+  if (result.onlyMonth case final month?) {
+    return 'Budgeted $category for ${monthLabel(month)} only.';
+  }
   if (result.restated) return 'Updated the budget for $category.';
   final closed = result.closedAfter;
   return closed == null

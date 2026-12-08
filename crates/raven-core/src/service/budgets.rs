@@ -363,7 +363,7 @@ pub fn upsert_budget_line(db: &Db, rec: &BudgetLineRecord) -> Result<BudgetLineI
 /// one opens — in one transaction, so a refusal changes nothing. See
 /// [`budgets::supersede`] for why the two writes cannot be split.
 pub fn set_budget(db: &Db, rec: &BudgetLineRecord) -> Result<Superseded> {
-    budgets::supersede(db, rec)
+    budgets::set_from(db, rec)
 }
 
 /// Change a category's budget amount from `from` onward, keeping its period
