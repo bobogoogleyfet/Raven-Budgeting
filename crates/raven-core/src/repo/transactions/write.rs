@@ -324,29 +324,34 @@ fn insert_split(
     Ok(())
 }
 
-/// Delete a transaction and everything under it.
+/// Delete a transaction: gone from every list, total and report, on this
+/// device and, through sync, on every other.
 ///
-/// # Why this is a real delete
+/// # Why this archives rather than removing the row
 ///
-/// Nothing else in this schema is deleted — a category is archived, a budget
-/// line is superseded — because those are referenced by history and removing
-/// one would rewrite the past. A receipt *is* the history, and the reason to
-/// delete one is that it should never have existed: a duplicate, a typo saved
-/// twice, a test entry made while learning the app. Archiving that leaves a
-/// wrong number in every total with no way for the user to make it go away,
-/// which is the opposite of what they asked for.
+/// It used to be a real `DELETE`, splits and line items with it. Locally that
+/// was indistinguishable from this, since everything that reads transactions
+/// leaves archived ones out. But sync sends rows, and a row that no longer
+/// exists has nothing to send: the other devices never heard of the delete and
+/// kept the receipt — a transfer deleted on the phone stayed in the browser,
+/// counted in every total there. Archiving is an ordinary update, so it is
+/// logged and sent like any other edit, and the receipt disappears everywhere.
 ///
-/// The splits go with it through `ON DELETE CASCADE`, and the line items go
-/// with the splits. That is one statement rather than three, and it cannot
-/// leave orphans halfway through.
+/// The receipt is still the history, so the reason to delete one has not
+/// changed — a duplicate, a typo saved twice, a test entry — and neither has
+/// the outcome the user sees: it is no longer anywhere they look.
 ///
 /// Deleting something already gone is [`CoreError::NotFound`] rather than a
 /// silent success: two windows open on one database is a normal thing, and
 /// "that receipt is no longer there" is worth saying.
 pub fn delete(db: &Db, id: TxnId) -> Result<()> {
-    let removed = db
-        .conn()
-        .execute("DELETE FROM txn WHERE id = ?1", params![id])?;
+    let removed = db.conn().execute(
+        "UPDATE txn
+            SET archived_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                updated_at  = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+          WHERE id = ?1 AND archived_at IS NULL",
+        params![id],
+    )?;
     if removed == 0 {
         return Err(CoreError::NotFound(format!("transaction {id}")));
     }

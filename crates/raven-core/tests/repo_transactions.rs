@@ -1340,7 +1340,7 @@ fn fifty_transactions_all_load_with_their_splits_intact() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn deleting_a_transaction_takes_its_splits_and_line_items_with_it() {
+fn deleting_a_transaction_takes_it_out_of_every_list_and_total() {
     let db = seeded_db();
     let groceries = cat(&db, "Groceries");
     let household = cat(&db, "Household");
@@ -1353,6 +1353,7 @@ fn deleting_a_transaction_takes_its_splits_and_line_items_with_it() {
     // The items must come to the split's *amount* — $30.00 plus its $2.40 of
     // tax — because that invariant is what `save` checks before writing.
     new.splits[0].line_items = vec![item("Milk", 1240), item("Bread", 2000)];
+    new.detail_level = DetailLevel::Itemized;
     let id = transactions::save(&db, &new).expect("save");
     let before = row_counts(&db);
     assert_eq!(before.splits, 2);
@@ -1360,13 +1361,22 @@ fn deleting_a_transaction_takes_its_splits_and_line_items_with_it() {
 
     transactions::delete(&db, id).expect("delete");
 
-    let after = row_counts(&db);
-    assert_eq!(after.txns, 0);
-    // Through ON DELETE CASCADE, twice over: an orphaned split is money that
-    // belongs to no receipt, and the integrity check would rightly call it a
-    // violation.
-    assert_eq!(after.splits, 0, "splits outlived their transaction");
-    assert_eq!(after.line_items, 0, "line items outlived their split");
+    // Archived, so that sync carries the delete to every other device; and so
+    // gone from everything that reads transactions, which is what deleting is
+    // for.
+    let filter = TxnFilter::default();
+    assert!(transactions::list(&db, &filter).expect("list").is_empty());
+    let totals = transactions::totals(&db, &filter).expect("totals");
+    assert_eq!((totals.rows, totals.total), (0, m(0)));
+    assert_eq!(
+        count(
+            raw(&db),
+            "SELECT count(*) FROM txn WHERE archived_at IS NOT NULL"
+        ),
+        1
+    );
+    // Its splits stay with it rather than being orphaned.
+    assert_eq!(row_counts(&db).splits, 2);
     assert_clean(&db);
 }
 
@@ -1396,7 +1406,8 @@ fn deleting_leaves_the_other_receipts_alone() {
 
     transactions::delete(&db, doomed).expect("delete");
 
-    assert_eq!(row_counts(&db).txns, 1);
+    let listed = transactions::list(&db, &TxnFilter::default()).expect("list");
+    assert_eq!(listed.iter().map(|t| t.id).collect::<Vec<_>>(), [keep]);
     let survivor = transactions::get(&db, keep).expect("the other receipt survives");
     assert_eq!(survivor.total, m(1080));
     assert_clean(&db);
