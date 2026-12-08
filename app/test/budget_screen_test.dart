@@ -210,7 +210,7 @@ void main() {
 
     expect(asked, ['2026-08']);
     expect(find.text('August 2026'), findsOneWidget);
-    expect(find.text('Frequent / Groceries'), findsOneWidget);
+    expect(find.text('Groceries'), findsOneWidget);
   });
 
   testWidgets('stepping months reloads', (tester) async {
@@ -291,7 +291,7 @@ void main() {
       (tester) async {
     await pump(tester, rows: [row('Groceries'), unbudgeted]);
 
-    expect(find.text('Frequent / Groceries'), findsOneWidget);
+    expect(find.text('Groceries'), findsOneWidget);
     expect(find.textContaining('1 category has no budget'), findsOneWidget);
   });
 
@@ -325,31 +325,6 @@ void main() {
       find.textContaining('not behind on anything'),
       findsOneWidget,
     );
-  });
-
-  testWidgets('a sinking fund offers to record what was set aside',
-      (tester) async {
-    // The row that reports a fund behind is the row that can fix it. Anywhere
-    // else and the two would be a navigation apart.
-    await pump(tester, rows: [fund(perMonth: 10000)]);
-
-    expect(find.textContaining('Set aside \$100.00'), findsOneWidget);
-  });
-
-  testWidgets('a recorded month says so instead of offering again',
-      (tester) async {
-    await pump(tester, rows: [fund(perMonth: 10000, contributed: 7500)]);
-
-    expect(find.textContaining('\$75.00 set aside'), findsOneWidget);
-    expect(find.textContaining('Set aside \$100.00'), findsNothing);
-  });
-
-  testWidgets('a monthly envelope is not offered a contribution',
-      (tester) async {
-    // You do not save into groceries; you spend out of them.
-    await pump(tester, rows: [row('Groceries')]);
-
-    expect(find.textContaining('set aside'), findsNothing);
   });
 
   testWidgets('the table has a bottom line, summed in the core',
@@ -424,16 +399,10 @@ void main() {
       // guards is the silent one: the columns used to take the line down to
       // single figures of pixels, leaving a name that was present, findable,
       // and impossible to read.
-      //
-      // The group is its own line above rather than a prefix, so the width
-      // measured is the category's. Prefixed, "Frequent / Home Maintenance &
-      // Repairs" spent the first half of the line on a word every row of the
-      // group repeats and ellipsised the half that says which row this is.
       expect(
         tester.getSize(inRow('Home Maintenance & Repairs')).width,
         greaterThan(width - 40),
       );
-      expect(inRow('Frequent'), findsOneWidget);
     });
 
     testWidgets('a figure is not printed twice under two names $at',
@@ -567,18 +536,6 @@ void main() {
         width: width,
       );
     });
-
-    testWidgets('a sinking fund can still be recorded $at', (tester) async {
-      final errors = await pumpAt(
-        tester,
-        width: width,
-        rows: [fund(perMonth: 10000)],
-        totals: someTotals(),
-      );
-
-      expect(errors, isEmpty);
-      expect(find.textContaining(r'Set aside $100.00'), findsOneWidget);
-    });
   }
 
   testWidgets('a window with room for the table still gets one', (tester) async {
@@ -603,7 +560,7 @@ void main() {
     }
     // And the name is a name, not the offcut of five fixed columns.
     expect(
-      tester.getSize(inRow('Frequent / Groceries')).width,
+      tester.getSize(inRow('Groceries')).width,
       greaterThan(180),
     );
   });
@@ -676,5 +633,59 @@ void main() {
       expect(find.byType(EditBudgetDialog), findsNothing);
       expect(saved, isEmpty);
     });
+  });
+
+  testWidgets('rows show the category alone, not its group', (tester) async {
+    await pump(tester, rows: [row('Groceries')]);
+
+    expect(find.text('Groceries'), findsWidgets);
+    expect(find.textContaining('Frequent'), findsNothing);
+  });
+
+  testWidgets('a savings category has no set-aside button', (tester) async {
+    await pump(tester, rows: [fund(perMonth: 10000)]);
+
+    expect(find.textContaining('et aside'), findsNothing);
+  });
+
+  testWidgets('the largest budget comes first', (tester) async {
+    BudgetRow named(int id, String name, int perMonth) {
+      final r = row(name, perMonth: perMonth);
+      return BudgetRow(
+        categoryId: id,
+        categoryName: r.categoryName,
+        groupName: r.groupName,
+        budgeted: r.budgeted,
+        perMonth: r.perMonth,
+        funded: r.funded,
+        spentCycle: r.spentCycle,
+        remaining: r.remaining,
+        overspentBy: r.overspentBy,
+        spentThisMonth: r.spentThisMonth,
+        groupIsObligation: r.groupIsObligation,
+        contributedThisMonth: r.contributedThisMonth,
+        isSinkingFund: r.isSinkingFund,
+        funding: r.funding,
+        fundingBy: r.fundingBy,
+        monthsRemaining: r.monthsRemaining,
+      );
+    }
+
+    await pump(
+      tester,
+      rows: [
+        named(1, 'Gas', 20000),
+        named(2, 'Rent', 150000),
+        named(3, 'Groceries', 60000),
+        named(4, 'Apps', 20000),
+      ],
+    );
+
+    double top(int id) =>
+        tester.getTopLeft(find.byKey(Key('budget-row-$id'))).dy;
+    // Rent, Groceries, then the two at $200.00 alphabetically.
+    expect(top(2), lessThan(top(3)));
+    expect(top(3), lessThan(top(4)));
+    expect(top(4), lessThan(top(1)));
   });
 }

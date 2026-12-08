@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import '../api.dart';
 import '../dates.dart';
 import '../money.dart';
-import '../widgets/cents_field.dart';
 import '../widgets/money_text.dart';
 import 'adjust_budget_dialog.dart' show BudgetChange;
 import 'edit_budget_dialog.dart';
@@ -55,7 +54,6 @@ class BudgetScreen extends StatefulWidget {
     this.load = budgetStatus,
     this.loadCategories = listCategories,
     this.month,
-    this.record = recordContribution,
     this.loadTotals = budgetTotals,
     this.saveForMonth = setBudgetForMonth,
     this.currentMonth,
@@ -64,11 +62,6 @@ class BudgetScreen extends StatefulWidget {
   final BudgetLoader load;
   final CategoryLoader loadCategories;
   final String? month;
-  final Future<void> Function({
-    required int categoryId,
-    required String month,
-    required Cents amount,
-  }) record;
   final Future<BudgetTotals> Function(String month) loadTotals;
 
   /// Sets one month's budget alone, for a month that is already over.
@@ -98,36 +91,6 @@ class _BudgetScreenState extends State<BudgetScreen> {
   }
 
   String? _note;
-
-  /// Record what was actually set aside for a sinking fund this month.
-  ///
-  /// Prefilled with the month's target and editable before it lands, because
-  /// saving exactly the planned amount is the normal case and a tight month is
-  /// the one worth being able to say out loud. Recording nothing at all is
-  /// already what an untouched month means, so there is no "skip" button.
-  Future<void> _recordSaved(BudgetRow row) async {
-    final Cents? amount = await showDialog<Cents>(
-      context: context,
-      builder: (context) => _SavedDialog(row: row, month: _month),
-    );
-    if (amount == null || !mounted) return;
-    try {
-      await widget.record(
-        categoryId: row.categoryId,
-        month: _month,
-        amount: amount,
-      );
-    } catch (error) {
-      if (mounted) setState(() => _note = 'Could not record it: $error');
-      return;
-    }
-    if (!mounted) return;
-    setState(() {
-      _note = '${row.categoryName}: ${formatMoney(amount)} set aside.';
-      _rows = widget.load(_month);
-      _totals = widget.loadTotals(_month);
-    });
-  }
 
   /// Open the budget editor, and say what it did.
   ///
@@ -290,7 +253,21 @@ class _BudgetScreenState extends State<BudgetScreen> {
                     return const Center(child: CircularProgressIndicator());
                   }
                   final all = snapshot.requireData;
-                  final budgeted = all.where((r) => r.isBudgeted).toList();
+                  // Largest budget first: the categories that matter most to
+                  // the month are the ones looked for, whatever group they
+                  // are in. By the month's share, so a yearly bill ranks by
+                  // what it takes from each month; ties alphabetically.
+                  final budgeted = all.where((r) => r.isBudgeted).toList()
+                    ..sort((a, b) {
+                      final int byAmount = (b.perMonth ?? zero)
+                          .value
+                          .compareTo((a.perMonth ?? zero).value);
+                      return byAmount != 0
+                          ? byAmount
+                          : a.categoryName
+                              .toLowerCase()
+                              .compareTo(b.categoryName.toLowerCase());
+                    });
                   final int without = all.length - budgeted.length;
 
                   if (budgeted.isEmpty) {
@@ -308,7 +285,6 @@ class _BudgetScreenState extends State<BudgetScreen> {
                           row: row,
                           table: table,
                           onEdit: () => _setBudget(row),
-                          onRecordSaved: () => _recordSaved(row),
                         ),
                         // Stacked rows are three lines deep and would run into
                         // each other as one paragraph. A table row is one line
@@ -348,13 +324,11 @@ class _BudgetLine extends StatelessWidget {
     required this.row,
     required this.table,
     required this.onEdit,
-    required this.onRecordSaved,
   });
 
   final BudgetRow row;
   final bool table;
   final VoidCallback onEdit;
-  final VoidCallback onRecordSaved;
 
   @override
   Widget build(BuildContext context) {
@@ -383,33 +357,12 @@ class _BudgetLine extends StatelessWidget {
       final other => '$other ${formatMoney(row.fundingBy)}',
     };
 
+    // The category alone. Its group ("Bills", "Frequent") was in front of every
+    // name, the same word down a run of rows, and made the list read as noise.
     final Widget name = Text(
-      '${row.groupName} / ${row.categoryName}',
+      row.categoryName,
       style: theme.textTheme.bodyLarge,
       overflow: TextOverflow.ellipsis,
-    );
-
-    // Stacked, the group goes above the name instead of in front of it.
-    // "Non-Monthly / Home Maintenance & Repairs" on a 360dp phone ellipsised
-    // to "Non-Monthly / Home Ma…" — the prefix is the same on every row of a
-    // group and it was eating the half of the line that says which row this
-    // is. An M3 overline gives the identifying part the full width.
-    final Widget stackedName = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          row.groupName,
-          style: theme.textTheme.labelSmall?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-          overflow: TextOverflow.ellipsis,
-        ),
-        Text(
-          row.categoryName,
-          style: theme.textTheme.bodyLarge,
-          overflow: TextOverflow.ellipsis,
-        ),
-      ],
     );
 
     // Spent this month and spent this cycle are the same number whenever the
@@ -459,7 +412,7 @@ class _BudgetLine extends StatelessWidget {
                 ],
               )
             else ...[
-              stackedName,
+              name,
               const SizedBox(height: 6),
               // Wrapped rather than columned: each figure carries its label, so
               // a second run costs a line instead of stranding numbers under a
@@ -494,32 +447,6 @@ class _BudgetLine extends StatelessWidget {
                 ],
               ),
             ],
-            if (row.isSinkingFund)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  // A sinking fund is funded by what is recorded here and by
-                  // nothing else, so the row that reports it behind is also the
-                  // row that can fix it. Anywhere else and the two would be a
-                  // navigation apart.
-                  child: row.contributedThisMonth == null
-                      ? TextButton.icon(
-                          onPressed: onRecordSaved,
-                          icon: const Icon(Icons.savings_outlined, size: 18),
-                          label: Text(
-                            'Set aside ${formatMoney(row.perMonth ?? zero)}',
-                          ),
-                        )
-                      : TextButton.icon(
-                          onPressed: onRecordSaved,
-                          icon: const Icon(Icons.check_circle_outline, size: 18),
-                          label: Text(
-                            '${formatMoney(row.contributedThisMonth!)} set aside',
-                          ),
-                        ),
-                ),
-              ),
             if (showFunding)
               Padding(
                 padding: const EdgeInsets.only(top: 2),
@@ -676,73 +603,6 @@ class _Message extends StatelessWidget {
     );
   }
 }
-
-
-/// Asks what was actually set aside, prefilled with what was planned.
-class _SavedDialog extends StatefulWidget {
-  const _SavedDialog({required this.row, required this.month});
-
-  final BudgetRow row;
-  final String month;
-
-  @override
-  State<_SavedDialog> createState() => _SavedDialogState();
-}
-
-class _SavedDialogState extends State<_SavedDialog> {
-  late final TextEditingController _amount = TextEditingController(
-    // The plan, as the opening offer. Saving exactly the target is the normal
-    // case, and typing a figure the app already knows is the decision this
-    // form should not be asking for.
-    text: formatCents(
-      widget.row.contributedThisMonth ?? widget.row.perMonth ?? zero,
-    ),
-  );
-
-  @override
-  void dispose() {
-    _amount.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final Cents? parsed = amountValue(_amount.text);
-    return AlertDialog(
-      title: Text('Set aside for ${widget.row.categoryName}'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Money moved into this fund in ${widget.month}. It is not spending: '
-            'it will not count against the budget now, and it will not be '
-            'counted again when the bill is paid.',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-          const SizedBox(height: 12),
-          CentsField(
-            controller: _amount,
-            autofocus: true,
-            onChanged: (_) => setState(() {}),
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed:
-              parsed == null ? null : () => Navigator.of(context).pop(parsed),
-          child: const Text('Record'),
-        ),
-      ],
-    );
-  }
-}
-
 
 /// The table's bottom line.
 ///
