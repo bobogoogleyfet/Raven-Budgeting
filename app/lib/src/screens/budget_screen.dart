@@ -5,6 +5,8 @@ import '../dates.dart';
 import '../money.dart';
 import '../widgets/cents_field.dart';
 import '../widgets/money_text.dart';
+import 'adjust_budget_dialog.dart' show BudgetChange;
+import 'edit_budget_dialog.dart';
 import 'set_budget_dialog.dart';
 
 /// One money column of the table, in device-independent pixels.
@@ -55,6 +57,8 @@ class BudgetScreen extends StatefulWidget {
     this.month,
     this.record = recordContribution,
     this.loadTotals = budgetTotals,
+    this.saveForMonth = setBudgetForMonth,
+    this.currentMonth,
   });
 
   final BudgetLoader load;
@@ -66,6 +70,13 @@ class BudgetScreen extends StatefulWidget {
     required Cents amount,
   }) record;
   final Future<BudgetTotals> Function(String month) loadTotals;
+
+  /// Sets one month's budget alone, for a month that is already over.
+  final BudgetChange saveForMonth;
+
+  /// This month, as `YYYY-MM`; the clock's when not given. Months before it
+  /// are past, and a budget there is corrected rather than set.
+  final String? currentMonth;
 
   @override
   State<BudgetScreen> createState() => _BudgetScreenState();
@@ -124,6 +135,14 @@ class _BudgetScreenState extends State<BudgetScreen> {
   /// empty state, because those are the two places someone notices a budget is
   /// missing. Before this, the only way to set one was `raven budget set`.
   Future<void> _setBudget([BudgetRow? row]) async {
+    // A month that is over: only its own figure is left to change. A yearly
+    // budget has no figure of its own for one month, so it still gets the
+    // full editor.
+    final String now = widget.currentMonth ?? thisMonth();
+    if (row != null && _month.compareTo(now) < 0 && !row.isMultiMonth) {
+      await _editPastMonth(row);
+      return;
+    }
     final List<CategoryDto> categories;
     try {
       categories = await widget.loadCategories();
@@ -153,6 +172,26 @@ class _BudgetScreenState extends State<BudgetScreen> {
             .name;
     setState(() {
       _note = budgetOutcome(result, row?.categoryName ?? name);
+      _rows = widget.load(_month);
+      _totals = widget.loadTotals(_month);
+    });
+  }
+
+  /// Correct one past month's budget, and say what it did.
+  Future<void> _editPastMonth(BudgetRow row) async {
+    final String month = _month;
+    final saved = await showEditBudgetDialog(
+      context: context,
+      row: row,
+      month: month,
+      save: widget.saveForMonth,
+    );
+    if (saved != true || !mounted) return;
+    setState(() {
+      _note = budgetOutcome(
+        Superseded(restated: false, closedAfter: null, onlyMonth: month),
+        row.categoryName,
+      );
       _rows = widget.load(_month);
       _totals = widget.loadTotals(_month);
     });

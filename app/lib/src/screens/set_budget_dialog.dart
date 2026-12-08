@@ -58,14 +58,7 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
   final TextEditingController _amount = TextEditingController();
   late int? _categoryId = widget.initialCategoryId;
   late List<CategoryDto> _categories = widget.categories;
-  BudgetPeriod _period = BudgetPeriod.monthly;
-
-  /// "Just this month" rather than "this month and future months". Off by
-  /// default, so saving does what it always did unless asked otherwise. A
-  /// month on its own only makes sense for a monthly budget: a yearly one is
-  /// one target for its whole cycle.
-  bool _justThisMonth = false;
-  bool get _oneMonth => _justThisMonth && _period == BudgetPeriod.monthly;
+  BudgetScope _scope = BudgetScope.everyMonth;
 
   bool _saving = false;
   String? _problem;
@@ -111,7 +104,7 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
     });
     try {
       final Superseded result;
-      if (_oneMonth) {
+      if (_scope == BudgetScope.justThisMonth) {
         await widget.saveForMonth(categoryId, amount, widget.month);
         result = Superseded(
           restated: false,
@@ -122,7 +115,9 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
         result = await widget.save(
           categoryId: categoryId,
           amount: amount,
-          period: _period,
+          period: _scope == BudgetScope.onceAYear
+              ? BudgetPeriod.yearly
+              : BudgetPeriod.monthly,
           month: widget.month,
         );
       }
@@ -193,57 +188,37 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
               onSubmitted: (_) => _save(),
             ),
             const SizedBox(height: 16),
-            SegmentedButton<BudgetPeriod>(
+            SegmentedButton<BudgetScope>(
+              key: const ValueKey('budget-scope'),
+              // The tick takes room three labels on a phone do not have, and
+              // the filled segment already says which is chosen.
+              showSelectedIcon: false,
               segments: [
-                for (final period in BudgetPeriod.values)
-                  ButtonSegment<BudgetPeriod>(
-                    value: period,
-                    label: Text(period.label),
+                for (final scope in BudgetScope.values)
+                  ButtonSegment<BudgetScope>(
+                    value: scope,
+                    label: Text(scope.label, textAlign: TextAlign.center),
                   ),
               ],
-              selected: {_period},
+              selected: {_scope},
               onSelectionChanged: (chosen) =>
-                  setState(() => _period = chosen.first),
+                  setState(() => _scope = chosen.first),
             ),
-            if (_period == BudgetPeriod.monthly) ...[
-              const SizedBox(height: 8),
-              RadioGroup<bool>(
-                groupValue: _justThisMonth,
-                onChanged: (value) {
-                  if (value != null) setState(() => _justThisMonth = value);
-                },
-                child: Column(
-                  children: [
-                    RadioListTile<bool>(
-                      key: const ValueKey('budget-from-month-on'),
-                      value: false,
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(
-                        '${monthLabel(widget.month)} and future months',
-                      ),
-                    ),
-                    RadioListTile<bool>(
-                      key: const ValueKey('budget-just-this-month'),
-                      value: true,
-                      contentPadding: EdgeInsets.zero,
-                      title: Text('Just ${monthLabel(widget.month)}'),
-                    ),
-                  ],
-                ),
-              ),
-            ],
             const SizedBox(height: 8),
             Text(
-              _oneMonth
-                  ? 'Only ${monthLabel(widget.month)} changes. The months '
-                        'before and after keep the budget they had.'
-                  : _period == BudgetPeriod.yearly
-                  // The whole bill, saved for in twelve parts — which is what
-                  // keeps an annual insurance premium from wrecking one month.
-                  ? 'The whole year’s amount. It is saved for across twelve '
-                        r'months, so a $1,200 bill is about $100 a month.'
-                  : 'From ${monthLabel(widget.month)} onward. Earlier months '
-                        'keep the budget they had.',
+              switch (_scope) {
+                BudgetScope.justThisMonth =>
+                  'Only ${monthLabel(widget.month)}. The months before and '
+                      'after keep the budget they had.',
+                BudgetScope.everyMonth =>
+                  'From ${monthLabel(widget.month)} onward. Earlier months '
+                      'keep the budget they had.',
+                // The whole bill, saved for in twelve parts — which is what
+                // keeps an annual insurance premium from wrecking one month.
+                BudgetScope.onceAYear =>
+                  'The whole year’s amount. It is saved for across twelve '
+                      r'months, so a $1,200 bill is about $100 a month.',
+              },
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
@@ -272,6 +247,18 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
       ],
     );
   }
+}
+
+/// What a budget set here covers, left to right in the order of how far it
+/// reaches: one month, every month from this one, a yearly bill.
+enum BudgetScope {
+  justThisMonth('Just this month'),
+  everyMonth('Every month'),
+  onceAYear('Once a year');
+
+  const BudgetScope(this.label);
+
+  final String label;
 }
 
 /// What to say after a budget is set.

@@ -1,6 +1,8 @@
 import 'package:app/src/api.dart';
 import 'package:app/src/money.dart';
 import 'package:app/src/screens/budget_screen.dart';
+import 'package:app/src/screens/edit_budget_dialog.dart';
+import 'package:app/src/screens/set_budget_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -605,6 +607,74 @@ void main() {
       greaterThan(180),
     );
   });
+
+  group('tapping a category', () {
+    Future<List<(int, Cents, String)>> open(
+      WidgetTester tester, {
+      required String current,
+    }) async {
+      final saved = <(int, Cents, String)>[];
+      tester.view.physicalSize = const Size(1000, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: BudgetScreen(
+              month: '2026-11',
+              currentMonth: current,
+              load: (month) async => [row('Tithing')],
+              loadTotals: (month) async => noTotals,
+              loadCategories: () async => const [
+                CategoryDto(
+                  id: 1,
+                  name: 'Tithing',
+                  groupName: 'Bills',
+                  isBudgeted: true,
+                ),
+              ],
+              saveForMonth: (id, amount, month) async =>
+                  saved.add((id, amount, month)),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('budget-row-1')));
+      await tester.pumpAndSettle();
+      return saved;
+    }
+
+    testWidgets('in a past month edits that month alone', (tester) async {
+      final saved = await open(tester, current: '2026-12');
+
+      expect(find.byType(EditBudgetDialog), findsOneWidget);
+      expect(find.byType(SetBudgetDialog), findsNothing);
+      // Nothing to choose but the amount.
+      expect(find.byType(SegmentedButton<Object>), findsNothing);
+      expect(find.text('Cancel'), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const ValueKey('edit-budget-amount')),
+        '55000',
+      );
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      expect(saved, hasLength(1));
+      expect(saved.single.$1, 1);
+      expect(saved.single.$2.value, 55000);
+      expect(saved.single.$3, '2026-11');
+      expect(find.text('Budgeted Tithing for November 2026 only.'),
+          findsOneWidget);
+    });
+
+    testWidgets('in this month opens the full editor', (tester) async {
+      final saved = await open(tester, current: '2026-11');
+
+      expect(find.byType(SetBudgetDialog), findsOneWidget);
+      expect(find.byType(EditBudgetDialog), findsNothing);
+      expect(saved, isEmpty);
+    });
+  });
 }
-
-

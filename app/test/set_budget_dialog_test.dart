@@ -171,9 +171,9 @@ void main() {
     final sent = await pump(tester, sentForMonth: forMonth);
     await choose(tester, 'Groceries');
     await tester.enterText(find.byType(TextField), '25000');
-    await tester.tap(find.byKey(const ValueKey('budget-just-this-month')));
+    await tester.tap(find.text('Just this month'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('keep the budget they had'), findsOneWidget);
+    expect(find.textContaining('Only August 2026.'), findsOneWidget);
 
     await tester.tap(find.text('Save budget'));
     await tester.pumpAndSettle();
@@ -185,17 +185,76 @@ void main() {
     expect(forMonth.single.month, '2026-08');
   });
 
-  testWidgets('from this month on is still what saving does by default',
+  testWidgets('every month is the default, between the other two',
       (tester) async {
     final forMonth = <Sent>[];
     final sent = await pump(tester, sentForMonth: forMonth);
+
+    final segments = tester
+        .widget<SegmentedButton<BudgetScope>>(
+          find.byType(SegmentedButton<BudgetScope>),
+        )
+        .segments
+        .map((s) => s.value)
+        .toList();
+    expect(segments, [
+      BudgetScope.justThisMonth,
+      BudgetScope.everyMonth,
+      BudgetScope.onceAYear,
+    ]);
+
     await choose(tester, 'Groceries');
     await tester.enterText(find.byType(TextField), '25000');
     await tester.tap(find.text('Save budget'));
     await tester.pumpAndSettle();
 
-    expect(sent, hasLength(1));
+    expect(sent.single.period, BudgetPeriod.monthly);
     expect(forMonth, isEmpty);
+  });
+
+  testWidgets('once a year sets a yearly budget', (tester) async {
+    final sent = await pump(tester);
+    await choose(tester, 'Groceries');
+    await tester.enterText(find.byType(TextField), '120000');
+    await tester.tap(find.text('Once a year'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save budget'));
+    await tester.pumpAndSettle();
+
+    expect(sent.single.period, BudgetPeriod.yearly);
+  });
+
+  testWidgets('the three choices fit on a phone', (tester) async {
+    tester.view.physicalSize = const Size(360, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: TextButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => SetBudgetDialog(
+                    month: '2026-11',
+                    categories: [category(1, 'Tithing')],
+                    canAddCategory: false,
+                  ),
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull, reason: 'no overflow');
+    expect(find.text('Just this month'), findsOneWidget);
+    expect(find.text('Once a year'), findsOneWidget);
   });
 
   test('a one-month budget says so', () {
