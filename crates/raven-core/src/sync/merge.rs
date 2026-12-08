@@ -451,7 +451,11 @@ fn apply(db: &Db, bundle: &Bundle, ours: &str, now_millis: u64) -> Result<Applie
                                 .as_deref()
                                 .is_some_and(|had| incoming.as_str() <= had),
                         };
-                    if we_changed_it_since && !had_it {
+                    if we_changed_it_since
+                        && !had_it
+                        && !entity::read(db, spec, &change.uuid)?
+                            .is_some_and(|ours| same_apart_from_timestamps(&ours, &change.body))
+                    {
                         record_conflict(db, spec.name, &change.uuid, &change.hlc, &change.body)?;
                         out.conflicts += 1;
                     }
@@ -462,6 +466,7 @@ fn apply(db: &Db, bundle: &Bundle, ours: &str, now_millis: u64) -> Result<Applie
                     // an edit they had never seen.
                     if we_changed_it_since
                         && let Some(existing) = entity::read(db, spec, &change.uuid)?
+                        && !same_apart_from_timestamps(&existing, &change.body)
                         && let Some(hlc) = local.as_deref().and_then(|l| l.parse::<Hlc>().ok())
                     {
                         record_conflict(db, spec.name, &change.uuid, &hlc, &existing)?;
@@ -501,6 +506,29 @@ fn apply(db: &Db, bundle: &Bundle, ours: &str, now_millis: u64) -> Result<Applie
     )?;
 
     Ok(out)
+}
+
+/// Whether two versions of a row say the same thing, apart from when each copy
+/// was written.
+///
+/// Two devices that made the same change have not disagreed, and there is
+/// nothing for anybody to review. It happens whenever a release adds a default:
+/// each device that updates creates it, under the same [`seed_uuid`], at its
+/// own moment — so the bodies differ in `created_at` and `updated_at` and in
+/// nothing else, and treating that as a conflict would flag every new default
+/// on every device for review.
+///
+/// [`seed_uuid`]: crate::db::seed_uuid
+fn same_apart_from_timestamps(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    let strip = |v: &serde_json::Value| {
+        let mut v = v.clone();
+        if let Some(fields) = v.as_object_mut() {
+            fields.remove("created_at");
+            fields.remove("updated_at");
+        }
+        v
+    };
+    strip(a) == strip(b)
 }
 
 /// Bring this device's record of a peer up to date with a bundle from it: how

@@ -17,7 +17,7 @@
 
 use rusqlite::{OptionalExtension, Transaction, params};
 
-use crate::db::{Db, new_uuid};
+use crate::db::{Db, new_uuid, seed_uuid};
 use crate::error::Result;
 use crate::ids::{CategoryGroupId, CategoryId};
 
@@ -457,7 +457,7 @@ pub fn seed_defaults(db: &Db) -> Result<()> {
         for (gi, group) in SEED_GROUPS.iter().enumerate() {
             let group_id = upsert_group(tx, group, sparse(gi))?;
             for (ci, cat) in group.categories.iter().enumerate() {
-                upsert_category(tx, group_id, cat, sparse(ci))?;
+                upsert_category(tx, group_id, group.name, cat, sparse(ci))?;
             }
         }
         upsert_home_location(tx)?;
@@ -487,11 +487,14 @@ fn upsert_group(
     sort_order: i64,
 ) -> Result<CategoryGroupId> {
     // Matched on name including archived rows: resurrecting a group the user
-    // archived would be as rude as duplicating it.
+    // archived would be as rude as duplicating it. And on its seed uuid first,
+    // so a group the user renamed is still found rather than made again.
+    let uuid = seed_uuid(&format!("category_group:{}", group.name));
     let existing: Option<CategoryGroupId> = tx
         .query_row(
-            "SELECT id FROM category_group WHERE name = ?1",
-            params![group.name],
+            "SELECT id FROM category_group WHERE uuid = ?1 OR name = ?2
+              ORDER BY uuid = ?1 DESC LIMIT 1",
+            params![uuid, group.name],
             |r| r.get(0),
         )
         .ok();
@@ -537,7 +540,7 @@ fn upsert_group(
         "INSERT INTO category_group (uuid, name, is_hidden, is_obligation, sort_order)
          VALUES (?1, ?2, ?3, ?4, ?5)",
         params![
-            new_uuid(),
+            uuid,
             group.name,
             i64::from(group.hidden),
             i64::from(group.obligation),
@@ -550,9 +553,11 @@ fn upsert_group(
 fn upsert_category(
     tx: &Transaction<'_>,
     group_id: CategoryGroupId,
+    group_name: &str,
     cat: &SeedCategory,
     sort_order: i64,
 ) -> Result<CategoryId> {
+    let uuid = seed_uuid(&format!("category:{group_name}/{}", cat.name));
     // System categories are identified by system_key, never by name: the user
     // is allowed to rename "Uncategorized" to "Inbox", and doing so must not
     // cause a second one to appear on the next launch.
@@ -564,10 +569,13 @@ fn upsert_category(
                 |r| r.get(0),
             )
             .ok(),
+        // Its seed uuid first: found wherever the user has since moved or
+        // renamed it, instead of being made again beside it.
         None => tx
             .query_row(
-                "SELECT id FROM category WHERE group_id = ?1 AND name = ?2",
-                params![group_id, cat.name],
+                "SELECT id FROM category WHERE uuid = ?3 OR (group_id = ?1 AND name = ?2)
+                  ORDER BY uuid = ?3 DESC LIMIT 1",
+                params![group_id, cat.name, uuid],
                 |r| r.get(0),
             )
             .ok(),
@@ -609,7 +617,7 @@ fn upsert_category(
               uses_restaurant_rate, taxable, default_rollover, sort_order)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
-            new_uuid(),
+            uuid,
             group_id,
             cat.name,
             cat.system_key,
@@ -693,9 +701,10 @@ fn rename_category(tx: &Transaction<'_>, old: &str, new: &str) -> Result<()> {
 /// A store they hard-deleted does come back, which is the same bargain the
 /// default categories make.
 fn upsert_merchant(tx: &Transaction<'_>, merchant: &SeedMerchant) -> Result<()> {
+    let uuid = seed_uuid(&format!("merchant:{}", merchant.name));
     let exists: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM merchant WHERE name = ?1)",
-        params![merchant.name],
+        "SELECT EXISTS (SELECT 1 FROM merchant WHERE uuid = ?2 OR name = ?1)",
+        params![merchant.name, uuid],
         |r| r.get(0),
     )?;
     if exists {
@@ -716,7 +725,7 @@ fn upsert_merchant(tx: &Transaction<'_>, merchant: &SeedMerchant) -> Result<()> 
 
     tx.execute(
         "INSERT INTO merchant (uuid, name, default_category_id) VALUES (?1, ?2, ?3)",
-        params![new_uuid(), merchant.name, category_id],
+        params![uuid, merchant.name, category_id],
     )?;
     Ok(())
 }

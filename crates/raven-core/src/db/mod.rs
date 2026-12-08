@@ -297,6 +297,23 @@ pub fn new_uuid() -> String {
     Uuid::now_v7().to_string()
 }
 
+/// Namespace for [`seed_uuid`]. Arbitrary, and fixed forever: changing it
+/// would give every default a second identity.
+const SEED_NAMESPACE: Uuid = Uuid::from_u128(0x6a1d_92c4_0b7e_4f3a_9e58_d1c2_7f40_b3a6);
+
+/// The identifier of a default row, the same on every device.
+///
+/// Sync matches rows by uuid and never by name. A default added by a later
+/// release is created separately by every device that updates, and with
+/// [`new_uuid`] each copy would be a different row with the same name — which
+/// the schema refuses, so the first bundle carrying one failed whole, and
+/// every bundle after it. Derived from what the seed calls it (version 5),
+/// every device creates the same row, and sync sees one thing made twice.
+#[must_use]
+pub fn seed_uuid(key: &str) -> String {
+    Uuid::new_v5(&SEED_NAMESPACE, key.as_bytes()).to_string()
+}
+
 /// SQLite's API is UTF-8; a path that is not valid UTF-8 cannot be passed to
 /// it, and silently lossy-converting it would open or clobber the wrong file.
 fn path_str(path: &Path) -> Result<&str> {

@@ -461,11 +461,24 @@ fn a_freshly_seeded_device_can_join_and_adopts_the_other_chart_of_accounts() {
     // so both have seeded the same default categories under different uuids.
     // Merging would give two of everything; joining throws this device's seed
     // away and takes the other's.
+    //
+    // Seeds are given the same uuid on every device now, but a database seeded
+    // before that holds a fresh one per row, and joining must still cope with
+    // it. So the phone's defaults are re-minted the way they used to be.
     use raven_core::repo::categories;
     use raven_core::sync::merge;
 
     let laptop = seeded_db();
     let phone = seeded_db();
+    for table in ["category_group", "category", "merchant"] {
+        phone
+            .conn()
+            .execute(
+                &format!("UPDATE {table} SET uuid = lower(hex(randomblob(16)))"),
+                [],
+            )
+            .expect("seeded the old way");
+    }
 
     let mine_before = categories::resolve(&phone, "Groceries")
         .expect("seeded")
