@@ -1166,4 +1166,134 @@ void main() {
       expect(find.text('Other categories'), findsOneWidget);
     });
   });
+
+  group('editing a saved expense', () {
+    ExpenseDto saved({int tax = 120}) => ExpenseDto(
+          id: 42,
+          txnDate: '2026-11-14',
+          merchantName: "Macey's",
+          locationName: 'Provo',
+          subtotal: 3000,
+          tax: tax,
+          total: 3000 + tax,
+          notes: 'birthday',
+          splits: [
+            // The smaller first, to show the larger is the main one anyway.
+            ExpenseSplitDto(
+                categoryId: 3, subtotal: 1000, tax: tax ~/ 2, amount: 1000 + tax ~/ 2),
+            ExpenseSplitDto(
+                categoryId: 1, subtotal: 2000, tax: tax ~/ 2, amount: 2000 + tax ~/ 2),
+          ],
+        );
+
+    /// The form pushed as its own route, as the Expenses list opens it, so
+    /// that what it pops with can be seen.
+    Future<List<bool?>> pumpEditing(
+        WidgetTester tester, Fake fake, ExpenseDto expense) async {
+      tester.view.physicalSize = const Size(900, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final popped = <bool?>[];
+      await tester.pumpWidget(MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async => popped.add(await Navigator.of(context).push<bool>(
+              MaterialPageRoute(
+                builder: (_) => Scaffold(
+                  body: EntryScreen(core: fake.api, editing: expense),
+                ),
+              ),
+            )),
+            child: const Text('open'),
+          ),
+        ),
+      ));
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      await settle(tester);
+      return popped;
+    }
+
+    testWidgets('opens filled in, the largest category as the main one',
+        (tester) async {
+      await pumpEditing(tester, Fake(), saved());
+
+      expect(find.widgetWithText(TextField, "Macey's"), findsOneWidget);
+      expect(find.widgetWithText(TextField, 'Provo'), findsOneWidget);
+      expect(find.widgetWithText(TextField, 'birthday'), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.descendant(
+                of: subtotalField, matching: find.byType(TextField)).first)
+            .controller!
+            .text,
+        '30.00',
+      );
+      expect(
+        tester.widget<TextField>(find.descendant(
+                of: mainField, matching: find.byType(TextField)).first)
+            .controller!
+            .text,
+        'Groceries',
+      );
+      expect(
+        tester.widget<TextField>(groupField(0)).controller!.text,
+        'Household',
+      );
+      expect(
+        tester.widget<TextField>(find.descendant(
+                of: priceField(0, 0), matching: find.byType(TextField)).first)
+            .controller!
+            .text,
+        '10.00',
+      );
+      expect(find.widgetWithText(FilledButton, 'Save changes'), findsOneWidget);
+    });
+
+    testWidgets('saving replaces that expense and closes the form',
+        (tester) async {
+      final fake = Fake()
+        ..previewResult = (draft) => preview(
+              rows: [row(1, 'Groceries', 2000, 60), row(3, 'Household', 1000, 75)],
+              subtotal: 3000,
+              tax: 135,
+              total: 3135,
+            );
+      final popped = await pumpEditing(tester, fake, saved());
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Save changes'));
+      await tester.pumpAndSettle();
+      // One way out of the check: there is no next expense to start.
+      expect(find.text('Save & New'), findsNothing);
+      expect(find.text('Save & Home'), findsNothing);
+      await tester.tap(find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.widgetWithText(FilledButton, 'Save changes'),
+      ));
+      await tester.pumpAndSettle();
+
+      final draft = fake.saves.single;
+      expect(draft.id, 42);
+      expect(draft.txnDate, '2026-11-14');
+      expect(draft.merchant, "Macey's");
+      expect(draft.notes, 'birthday');
+      expect(
+        {for (final r in draft.rows) r.categoryId: r.subtotal.value},
+        {1: 2000, 3: 1000},
+      );
+      expect(popped, [true]);
+      expect(find.byType(EntryScreen), findsNothing);
+    });
+
+    testWidgets('one that recorded no tax opens as a bank figure',
+        (tester) async {
+      final fake = Fake();
+      await pumpEditing(tester, fake, saved(tax: 0));
+
+      // Tax included: nothing is added on top of what was charged.
+      final rows = fake.previews.last.rows;
+      expect(rows, isNotEmpty);
+      expect(rows.every((r) => r.tax?.value == 0), isTrue);
+    });
+  });
 }
+

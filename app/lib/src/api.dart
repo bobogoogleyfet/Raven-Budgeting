@@ -21,6 +21,7 @@ export 'rust/api/categories.dart' show CategoryDto, CategoryGroupDto;
 export 'rust/api/entry.dart'
     show AreaDto, ContextDto, LocationDto, MerchantDto, RateReleaseDto, StoreDto;
 export 'rust/api/rates.dart' show RefreshDto;
+export 'rust/api/transactions.dart' show ExpenseDto, ExpenseSplitDto;
 
 /// Counts the writes this device has made through this file.
 ///
@@ -344,6 +345,9 @@ Future<FilterValues> filterValues() async {
 
 /// Delete a receipt. Throws if it is already gone, which is worth surfacing
 /// rather than swallowing: two windows open on one database is normal.
+/// One expense, whole, to open it in the entry form again.
+Future<rust_txn.ExpenseDto> getExpense(int id) => rust_txn.getExpense(id: id);
+
 Future<void> deleteTransaction(int id) =>
     _edit(rust_txn.deleteTransaction(id: id));
 
@@ -478,7 +482,11 @@ class SubtotalDraft {
     this.merchant,
     this.location,
     this.notes,
+    this.id,
   });
+
+  /// The expense this replaces, when one is being edited; null for a new one.
+  final int? id;
 
   /// `YYYY-MM-DD`, from the local clock. The core is not allowed to read it.
   final String txnDate;
@@ -490,7 +498,7 @@ class SubtotalDraft {
   final String? notes;
 
   rust_entry.SubtotalDraftDto _dto() => rust_entry.SubtotalDraftDto(
-        id: null,
+        id: id,
         txnDate: txnDate,
         merchant: merchant,
         location: location,

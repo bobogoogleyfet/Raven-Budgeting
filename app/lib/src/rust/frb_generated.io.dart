@@ -79,6 +79,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ContextDto dco_decode_context_dto(dynamic raw);
 
   @protected
+  ExpenseDto dco_decode_expense_dto(dynamic raw);
+
+  @protected
+  ExpenseSplitDto dco_decode_expense_split_dto(dynamic raw);
+
+  @protected
   FilterValueDto dco_decode_filter_value_dto(dynamic raw);
 
   @protected
@@ -110,6 +116,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<CategoryUsageDto> dco_decode_list_category_usage_dto(dynamic raw);
+
+  @protected
+  List<ExpenseSplitDto> dco_decode_list_expense_split_dto(dynamic raw);
 
   @protected
   List<FilterValueDto> dco_decode_list_filter_value_dto(dynamic raw);
@@ -287,6 +296,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ContextDto sse_decode_context_dto(SseDeserializer deserializer);
 
   @protected
+  ExpenseDto sse_decode_expense_dto(SseDeserializer deserializer);
+
+  @protected
+  ExpenseSplitDto sse_decode_expense_split_dto(SseDeserializer deserializer);
+
+  @protected
   FilterValueDto sse_decode_filter_value_dto(SseDeserializer deserializer);
 
   @protected
@@ -324,6 +339,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<CategoryUsageDto> sse_decode_list_category_usage_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ExpenseSplitDto> sse_decode_list_expense_split_dto(
     SseDeserializer deserializer,
   );
 
@@ -541,6 +561,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_context_dto(ContextDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_expense_dto(ExpenseDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_expense_split_dto(
+    ExpenseSplitDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_filter_value_dto(
     FilterValueDto self,
     SseSerializer serializer,
@@ -594,6 +623,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_category_usage_dto(
     List<CategoryUsageDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_expense_split_dto(
+    List<ExpenseSplitDto> self,
     SseSerializer serializer,
   );
 

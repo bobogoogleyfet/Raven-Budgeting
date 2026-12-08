@@ -95,10 +95,15 @@ Future<ReviewOutcome?> showReviewDialog({
   required BuildContext context,
   required Preview preview,
   required Future<Preview> Function(List<DraftRow> edits) recompute,
+  bool editing = false,
 }) {
   return showDialog<ReviewOutcome>(
     context: context,
-    builder: (context) => _ReviewDialog(preview: preview, recompute: recompute),
+    builder: (context) => _ReviewDialog(
+      preview: preview,
+      recompute: recompute,
+      editing: editing,
+    ),
   );
 }
 
@@ -118,7 +123,14 @@ const double _amountColumn = 110;
 const double _tableNeeds = _amountColumn * 2 + 8 + 120;
 
 class _ReviewDialog extends StatefulWidget {
-  const _ReviewDialog({required this.preview, required this.recompute});
+  const _ReviewDialog({
+    required this.preview,
+    required this.recompute,
+    this.editing = false,
+  });
+
+  /// Changing a saved expense: one Save, since there is no next one to start.
+  final bool editing;
 
   final Preview preview;
   final Future<Preview> Function(List<DraftRow> edits) recompute;
@@ -279,6 +291,7 @@ class _ReviewDialogState extends State<_ReviewDialog> {
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('Back'),
         ),
+        if (!widget.editing)
         TextButton(
           onPressed: blocked
               ? null
@@ -295,9 +308,11 @@ class _ReviewDialogState extends State<_ReviewDialog> {
           // on is the cheaper of the two, and leaving is one tap either way.
           onPressed: blocked
               ? null
-              : () => Navigator.of(context)
-                  .pop(ReviewOutcome(editsFrom(_lines), SaveThen.another)),
-          child: const Text('Save & New'),
+              : () => Navigator.of(context).pop(ReviewOutcome(
+                    editsFrom(_lines),
+                    widget.editing ? SaveThen.home : SaveThen.another,
+                  )),
+          child: Text(widget.editing ? 'Save changes' : 'Save & New'),
         ),
       ],
     );

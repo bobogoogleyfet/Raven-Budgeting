@@ -142,10 +142,19 @@ class _Group {
 /// The main category gets the rest — see `receipt_lines.dart` for the rules,
 /// including how a rebate is entered.
 class EntryScreen extends StatefulWidget {
-  const EntryScreen({super.key, this.onSaved, this.core = const EntryApi()});
+  const EntryScreen({
+    super.key,
+    this.onSaved,
+    this.core = const EntryApi(),
+    this.editing,
+  });
 
   /// Called after a receipt is written, so the screens behind can catch up.
   final VoidCallback? onSaved;
+
+  /// An expense already saved, to change rather than add to. The form opens
+  /// with it filled in, Save replaces it, and the form then closes.
+  final api.ExpenseDto? editing;
 
   final EntryApi core;
 
@@ -277,10 +286,64 @@ class _EntryScreenState extends State<EntryScreen> {
             if (!known.contains(a.name)) a.name,
         ];
       });
-      await _loadContext(null);
+      final editing = widget.editing;
+      if (editing != null) {
+        _fillFrom(editing);
+        await _loadContext(editing.merchantName, force: true);
+        _schedulePreview();
+      } else {
+        await _loadContext(null);
+      }
     } catch (error) {
       if (mounted) setState(() => _problem = '$error');
     }
+  }
+
+  /// Fill the form in with a saved expense, the way it would have been typed.
+  ///
+  /// The largest category is the main one, and takes what the others leave of
+  /// the subtotal; each of the others is a group with one price. An expense
+  /// that recorded no tax opens as a bank figure, tax included, so nothing is
+  /// added on top that was never charged. One with tax opens as a receipt, and
+  /// its tax is worked out from the rate again, as it was when it was saved.
+  void _fillFrom(api.ExpenseDto expense) {
+    final bool bank = expense.tax == 0;
+    final splits = [...expense.splits]
+      ..sort((a, b) => b.amount.compareTo(a.amount));
+    CategoryDto? named(int id) {
+      for (final c in _categories) {
+        if (c.id == id) return c;
+      }
+      return null;
+    }
+
+    setState(() {
+      _fromBank = bank;
+      _date = expense.txnDate;
+      _merchant.text = expense.merchantName ?? '';
+      _place.text = expense.locationName ?? '';
+      _note.text = expense.notes ?? '';
+      _subtotal.text =
+          formatCents(fromCore(bank ? expense.total : expense.subtotal));
+      if (splits.isNotEmpty) {
+        _mainCategory = named(splits.first.categoryId);
+        _main.text = _mainCategory?.name ?? '';
+      }
+      for (final group in _groups) {
+        group.dispose();
+      }
+      _groups.clear();
+      for (final split in splits.skip(1)) {
+        final group = _Group()..chosen = named(split.categoryId);
+        group.category.text = group.chosen?.name ?? '';
+        group.count.text = '1';
+        group.resize(1);
+        group.prices.single.text.text =
+            formatCents(fromCore(bank ? split.amount : split.subtotal));
+        _groups.add(group);
+      }
+      if (_groups.isEmpty) _groups.add(_Group());
+    });
   }
 
   /// What the app knows about this store.
@@ -366,6 +429,7 @@ class _EntryScreenState extends State<EntryScreen> {
       location: place.isEmpty ? _locationName : place,
       rows: overrides ?? _plan.rows,
       notes: _note.text.trim().isEmpty ? null : _note.text.trim(),
+      id: widget.editing?.id,
     );
   }
 
@@ -523,11 +587,20 @@ class _EntryScreenState extends State<EntryScreen> {
         context: context,
         preview: preview,
         recompute: (edits) => widget.core.previewSubtotals(_draft(edits)),
+        editing: widget.editing != null,
       );
       if (outcome == null || !mounted) return;
 
       final id = await widget.core.saveSubtotals(_draft(outcome.rows));
       if (!mounted) return;
+
+      // An edit is one expense, done: close, rather than clear the form for a
+      // next one that is not coming.
+      if (widget.editing != null) {
+        widget.onSaved?.call();
+        Navigator.of(context).pop(true);
+        return;
+      }
 
       // Asked for in the dialog, honoured here. Popping with `true` rather
       // than navigating from inside the form: this screen is pushed as a
@@ -1070,7 +1143,9 @@ class _EntryScreenState extends State<EntryScreen> {
                 ),
               ),
               onPressed: _saving || blocked ? null : () => unawaited(_save()),
-              child: const Text('Save expense'),
+              child: Text(
+                widget.editing == null ? 'Save expense' : 'Save changes',
+              ),
             ),
             const SizedBox(width: 16),
             Expanded(

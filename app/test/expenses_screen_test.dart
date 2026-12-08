@@ -1,5 +1,6 @@
 import 'package:app/src/api.dart';
 import 'package:app/src/money.dart';
+import 'package:app/src/screens/entry_screen.dart';
 import 'package:app/src/screens/expenses_screen.dart';
 import 'package:app/src/shell.dart';
 import 'package:flutter/material.dart';
@@ -63,6 +64,80 @@ class Harness {
   final List<TxnQuery> queries = [];
   final List<TxnQuery> totalsQueries = [];
   final List<int> deleted = [];
+  final List<int> opened = [];
+
+  /// What the entry form saved, when an expense was opened in it.
+  final List<SubtotalDraft> saved = [];
+
+  Future<ExpenseDto> loadExpense(int id) async {
+    opened.add(id);
+    final row = rows.firstWhere((r) => r.id == id);
+    return ExpenseDto(
+      id: id,
+      txnDate: row.txnDate,
+      merchantName: row.merchantName,
+      locationName: 'Provo',
+      subtotal: row.total.value,
+      tax: 0,
+      total: row.total.value,
+      splits: [
+        ExpenseSplitDto(
+            categoryId: 1,
+            subtotal: row.total.value,
+            tax: 0,
+            amount: row.total.value),
+      ],
+    );
+  }
+
+  /// Just enough of the core for the entry form to open and save.
+  EntryApi get entry => EntryApi(
+        listCategories: () async => [
+          CategoryDto(
+              id: 1,
+              name: 'Groceries',
+              groupName: 'Frequent',
+              isBudgeted: true,
+              kind: 'limit'),
+        ],
+        listMerchants: () async => <MerchantDto>[],
+        listLocations: () async => <LocationDto>[],
+        listAreas: () async => <AreaDto>[],
+        entryContext: (merchant) async => ContextDto(
+          merchantName: merchant,
+          locationName: 'Provo',
+          taxRatePpm: 0,
+          categoryRates: const [],
+          detailLevel: 'grouped',
+          recentMerchants: const [],
+          categoryUsage: const [],
+        ),
+        ensureLocation: (name) async =>
+            LocationDto(id: 1, name: name, taxRatePpm: 0, isHome: true),
+        previewSubtotals: (draft) async => Preview(
+          subtotal: fromCore(5000),
+          tax: zero,
+          total: fromCore(5000),
+          taxIsEstimated: false,
+          taxRatePpm: 0,
+          appliedRatePpm: null,
+          rows: [
+            PreviewRow(
+              categoryId: 1,
+              categoryName: 'Groceries',
+              subtotal: fromCore(5000),
+              tax: zero,
+              amount: fromCore(5000),
+            ),
+          ],
+          warnings: const [],
+          blockers: const [],
+        ),
+        saveSubtotals: (draft) async {
+          saved.add(draft);
+          return draft.id!;
+        },
+      );
   int filterValueLoads = 0;
 
   /// The rows the query's date range actually asks for.
@@ -145,6 +220,8 @@ Future<void> pump(
           loadTotals: harness.loadTotals,
           loadFilterValues: harness.loadValues,
           delete: harness.delete,
+          loadExpense: harness.loadExpense,
+          entry: harness.entry,
           month: month,
         ),
       ),
@@ -724,4 +801,60 @@ void main() {
     expect(harness.lastQuery.from, '2026-07-01');
     expect(harness.lastQuery.merchantIds, [2]);
   });
+
+  group('editing', () {
+    testWidgets('tapping an expense opens it, filled in, to change',
+        (tester) async {
+      final harness = Harness(rows: [expense(5, total: 2400)]);
+      await pump(tester, harness);
+      // Tall enough for the whole entry form, Save included.
+      tester.view.physicalSize = const Size(1000, 2400);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text("Macey's"));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+
+      expect(harness.opened, [5]);
+      expect(find.text('Edit expense'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, 'Save changes'), findsOneWidget);
+    });
+
+    testWidgets('each row has a pencil that does the same', (tester) async {
+      final harness = Harness(rows: [expense(5)]);
+      await pump(tester, harness, width: 400);
+
+      await tester.tap(find.byTooltip('Edit this expense'));
+      await tester.pumpAndSettle();
+      expect(harness.opened, [5]);
+    });
+
+    testWidgets('a saved edit replaces the expense and the list reloads',
+        (tester) async {
+      final harness = Harness(rows: [expense(5, total: 2400)]);
+      await pump(tester, harness);
+      // Tall enough for the whole entry form, Save included.
+      tester.view.physicalSize = const Size(1000, 2400);
+      await tester.pumpAndSettle();
+      final loadsBefore = harness.queries.length;
+
+      await tester.tap(find.byTooltip('Edit this expense'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Save changes'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.widgetWithText(FilledButton, 'Save changes'),
+      ));
+      await tester.pumpAndSettle();
+
+      expect(harness.saved.single.id, 5);
+      expect(find.text('Edit expense'), findsNothing);
+      expect(harness.queries.length, greaterThan(loadsBefore));
+    });
+  });
 }
+

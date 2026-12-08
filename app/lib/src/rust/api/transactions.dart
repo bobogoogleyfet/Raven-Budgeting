@@ -69,6 +69,98 @@ Future<FilterValuesDto> filterValues() =>
 Future<void> deleteTransaction({required int id}) =>
     RustLib.instance.api.crateApiTransactionsDeleteTransaction(id: id);
 
+/// One expense, whole, so it can be edited.
+Future<ExpenseDto> getExpense({required int id}) =>
+    RustLib.instance.api.crateApiTransactionsGetExpense(id: id);
+
+/// An expense as saved, for the entry form to open it again.
+class ExpenseDto {
+  final int id;
+  final String txnDate;
+  final String? merchantName;
+  final String? locationName;
+  final int subtotal;
+  final int tax;
+  final int total;
+  final String? notes;
+  final List<ExpenseSplitDto> splits;
+
+  const ExpenseDto({
+    required this.id,
+    required this.txnDate,
+    this.merchantName,
+    this.locationName,
+    required this.subtotal,
+    required this.tax,
+    required this.total,
+    this.notes,
+    required this.splits,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      txnDate.hashCode ^
+      merchantName.hashCode ^
+      locationName.hashCode ^
+      subtotal.hashCode ^
+      tax.hashCode ^
+      total.hashCode ^
+      notes.hashCode ^
+      splits.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExpenseDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          txnDate == other.txnDate &&
+          merchantName == other.merchantName &&
+          locationName == other.locationName &&
+          subtotal == other.subtotal &&
+          tax == other.tax &&
+          total == other.total &&
+          notes == other.notes &&
+          splits == other.splits;
+}
+
+/// One category's share of an expense, as saved.
+class ExpenseSplitDto {
+  final int categoryId;
+  final int subtotal;
+  final int tax;
+  final int amount;
+  final String? note;
+
+  const ExpenseSplitDto({
+    required this.categoryId,
+    required this.subtotal,
+    required this.tax,
+    required this.amount,
+    this.note,
+  });
+
+  @override
+  int get hashCode =>
+      categoryId.hashCode ^
+      subtotal.hashCode ^
+      tax.hashCode ^
+      amount.hashCode ^
+      note.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExpenseSplitDto &&
+          runtimeType == other.runtimeType &&
+          categoryId == other.categoryId &&
+          subtotal == other.subtotal &&
+          tax == other.tax &&
+          amount == other.amount &&
+          note == other.note;
+}
+
 /// One value a filterable column actually holds.
 class FilterValueDto {
   final int id;

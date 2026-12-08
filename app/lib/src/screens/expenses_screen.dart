@@ -8,6 +8,7 @@ import '../fab.dart';
 import '../shell.dart';
 import '../widgets/filter_menu.dart';
 import '../widgets/money_text.dart';
+import 'entry_screen.dart';
 
 /// The most rows one month may put on screen.
 ///
@@ -30,6 +31,7 @@ typedef ExpenseLoader = Future<List<TxnSummary>> Function(TxnQuery query);
 typedef ExpenseTotalsLoader = Future<TxnTotals> Function(TxnQuery query);
 typedef FilterValuesLoader = Future<FilterValues> Function();
 typedef ExpenseDeleter = Future<void> Function(int id);
+typedef ExpenseGetter = Future<ExpenseDto> Function(int id);
 
 /// The expense list. Everything entered here or with `raven add`.
 ///
@@ -65,8 +67,16 @@ class ExpensesScreen extends StatefulWidget {
     this.loadTotals = transactionTotals,
     this.loadFilterValues = filterValues,
     this.delete = deleteTransaction,
+    this.loadExpense = getExpense,
+    this.entry = const EntryApi(),
     this.month,
   });
+
+  /// One expense, whole, to open in the entry form.
+  final ExpenseGetter loadExpense;
+
+  /// What the entry form calls, when an expense is opened to be edited.
+  final EntryApi entry;
 
   final ExpenseLoader load;
   final ExpenseTotalsLoader loadTotals;
@@ -332,6 +342,37 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     });
   }
 
+  /// Open an expense in the entry form, and show what it became.
+  Future<void> _edit(TxnSummary txn) async {
+    final ExpenseDto expense;
+    try {
+      expense = await widget.loadExpense(txn.id);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not open that expense: $error')),
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
+    final bool? saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        fullscreenDialog: true,
+        builder: (_) => Scaffold(
+          appBar: AppBar(title: const Text('Edit expense')),
+          body: EntryScreen(editing: expense, core: widget.entry),
+        ),
+      ),
+    );
+    if (saved != true || !mounted) return;
+    // A reload, unlike a delete: the date can have moved it, or out of this
+    // month altogether, and its total and categories are all new.
+    await _load();
+    await _reloadTotals();
+    await _loadMenus();
+  }
+
   Future<void> _confirmDelete(TxnSummary txn) async {
     final bool confirmed = await showDialog<bool>(
           context: context,
@@ -434,6 +475,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 txn: _rows[index],
                 table: table,
                 onDelete: () => _confirmDelete(_rows[index]),
+                onEdit: () => _edit(_rows[index]),
               ),
             ),
           ),
@@ -709,11 +751,16 @@ class _ExpenseRow extends StatelessWidget {
     required this.txn,
     required this.table,
     required this.onDelete,
+    required this.onEdit,
   });
 
   final TxnSummary txn;
   final bool table;
   final VoidCallback onDelete;
+
+  /// Opens the expense in the entry form. The whole row does, and a pencil
+  /// beside the bin says that it can.
+  final VoidCallback onEdit;
 
   @override
   Widget build(BuildContext context) {
@@ -732,11 +779,19 @@ class _ExpenseRow extends StatelessWidget {
       color: theme.colorScheme.onSurfaceVariant,
       tooltip: 'Delete this expense',
     );
+    final Widget editButton = IconButton(
+      onPressed: onEdit,
+      icon: const Icon(Icons.edit_outlined),
+      iconSize: 20,
+      color: theme.colorScheme.onSurfaceVariant,
+      tooltip: 'Edit this expense',
+    );
 
     if (!table) {
       return Container(
         color: background,
         child: ListTile(
+          onTap: onEdit,
           title: Text(txn.merchantName ?? '—'),
           subtitle: Text(
             txn.categories.isEmpty
@@ -748,6 +803,7 @@ class _ExpenseRow extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               MoneyText(txn.total, style: theme.textTheme.titleMedium),
+              editButton,
               deleteButton,
             ],
           ),
@@ -755,7 +811,7 @@ class _ExpenseRow extends StatelessWidget {
       );
     }
 
-    return Container(
+    final Widget line = Container(
       color: background,
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       child: Row(
@@ -780,10 +836,12 @@ class _ExpenseRow extends StatelessWidget {
               style: theme.textTheme.bodyLarge,
             ),
           ),
+          SizedBox(width: 48, child: editButton),
           SizedBox(width: 48, child: deleteButton),
         ],
       ),
     );
+    return InkWell(onTap: onEdit, child: line);
   }
 }
 

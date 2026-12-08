@@ -201,6 +201,55 @@ pub async fn delete_transaction(id: i64) -> Result<(), String> {
     transactions::delete(&db, TxnId::new(id)).map_err(to_message)
 }
 
+/// One category's share of an expense, as saved.
+pub struct ExpenseSplitDto {
+    pub category_id: i64,
+    pub subtotal: i64,
+    pub tax: i64,
+    pub amount: i64,
+    pub note: Option<String>,
+}
+
+/// An expense as saved, for the entry form to open it again.
+pub struct ExpenseDto {
+    pub id: i64,
+    pub txn_date: String,
+    pub merchant_name: Option<String>,
+    pub location_name: Option<String>,
+    pub subtotal: i64,
+    pub tax: i64,
+    pub total: i64,
+    pub notes: Option<String>,
+    pub splits: Vec<ExpenseSplitDto>,
+}
+
+/// One expense, whole, so it can be edited.
+pub async fn get_expense(id: i64) -> Result<ExpenseDto, String> {
+    let db = db::locked()?;
+    let txn = transactions::get(&db, TxnId::new(id)).map_err(to_message)?;
+    Ok(ExpenseDto {
+        id: txn.id.get(),
+        txn_date: txn.txn_date.to_string(),
+        merchant_name: txn.merchant_name,
+        location_name: txn.location_name,
+        subtotal: txn.subtotal.cents(),
+        tax: txn.tax.cents(),
+        total: txn.total.cents(),
+        notes: txn.notes,
+        splits: txn
+            .splits
+            .into_iter()
+            .map(|s| ExpenseSplitDto {
+                category_id: s.category_id.get(),
+                subtotal: s.subtotal.cents(),
+                tax: s.tax.cents(),
+                amount: s.amount.cents(),
+                note: s.notes,
+            })
+            .collect(),
+    })
+}
+
 pub(crate) fn summarise(txn: &transactions::Txn) -> TxnSummaryDto {
     TxnSummaryDto {
         id: txn.id.get(),
