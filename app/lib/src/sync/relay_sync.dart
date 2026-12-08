@@ -777,6 +777,22 @@ class RelaySync {
     _settle = Timer(settleFor, () => unawaited(_request(push: true)));
   }
 
+  /// The app is leaving the screen: push now whatever [nudge] was still
+  /// waiting to push.
+  ///
+  /// A phone pauses an app soon after it is switched away from, and a hidden
+  /// browser tab has its timers throttled, so a change made in the last
+  /// couple of seconds before leaving sat here unsent until the app was next
+  /// opened — on the other devices it looked as though it had never synced.
+  void flush() {
+    if (!_active || _disposed) return;
+    final settle = _settle;
+    if (settle == null || !settle.isActive) return;
+    settle.cancel();
+    _settle = null;
+    unawaited(_request(push: true));
+  }
+
   /// The app came back to the foreground. Whatever happened while it was
   /// away is waiting, and a phone has usually dropped the socket.
   void resumed() {

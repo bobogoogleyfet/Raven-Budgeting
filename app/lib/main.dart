@@ -20,6 +20,7 @@ import 'src/screens/home_screen.dart';
 import 'src/shell.dart';
 import 'src/sync/redraw.dart';
 import 'src/sync/relay_sync.dart';
+import 'src/sync/sync_button.dart';
 import 'src/theme.dart';
 import 'src/widgets/shift_arrow_navigation.dart';
 
@@ -177,7 +178,12 @@ class _AccountingAppState extends State<AccountingApp> {
   /// Coming back to the foreground is when a phone has missed things: its
   /// socket was dropped while it slept.
   late final AppLifecycleListener _lifecycle =
-      AppLifecycleListener(onResume: widget.relay.resumed);
+      AppLifecycleListener(
+        onResume: widget.relay.resumed,
+        // Leaving the screen: send what is waiting before the app is paused.
+        onInactive: widget.relay.flush,
+        onHide: widget.relay.flush,
+      );
 
   @override
   void initState() {
@@ -229,6 +235,7 @@ class _AccountingAppState extends State<AccountingApp> {
               key: _shell,
               screenBuilder: _screenFor,
               onNewExpense: _newExpense,
+              actions: [SyncButton(relay: widget.relay)],
             )
           : Scaffold(
               appBar: AppBar(title: const Text('Welcome')),

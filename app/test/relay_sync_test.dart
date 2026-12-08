@@ -333,6 +333,45 @@ void main() {
     await bench.sync.dispose();
   });
 
+  test('leaving the app pushes a waiting change at once', () async {
+    final bench = RelayBench();
+    await bench.sync.load();
+    await settle();
+    bench.core.clear();
+    bench.relay.log.clear();
+    bench.changed = Uint8List.fromList([5]);
+
+    bench.sync.nudge();
+    // Not yet: the change is waiting for the edits to settle.
+    await pumpEventQueue();
+    expect(bench.relay.log, isNot(contains('POST phone-0001')));
+
+    // The app is switched away from before the wait is over.
+    bench.sync.flush();
+    for (var i = 0; i < 20; i++) {
+      await pumpEventQueue();
+    }
+    expect(bench.relay.log, contains('POST phone-0001'));
+
+    // And the timer it replaced does not push the same thing again.
+    await settle();
+    expect(bench.core.where((c) => c == 'exportIfChanged phone-0001').length, 1);
+    await bench.sync.dispose();
+  });
+
+  test('leaving with nothing waiting sends nothing', () async {
+    final bench = RelayBench();
+    await bench.sync.load();
+    await settle();
+    bench.core.clear();
+    bench.relay.log.clear();
+
+    bench.sync.flush();
+    await settle();
+    expect(bench.core, isNot(contains('exportIfChanged phone-0001')));
+    await bench.sync.dispose();
+  });
+
   test('starting online sends the claim key with the invite and keeps it '
       'nowhere', () async {
     for (final secure in [true, false]) {

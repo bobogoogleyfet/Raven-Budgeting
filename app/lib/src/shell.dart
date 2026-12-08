@@ -55,6 +55,7 @@ class AppShell extends StatefulWidget {
     super.key,
     required this.screenBuilder,
     required this.onNewExpense,
+    this.actions = const [],
   });
 
   final Widget Function(BuildContext context, Destination destination)
@@ -62,6 +63,9 @@ class AppShell extends StatefulWidget {
 
   /// Start entering an expense.
   final void Function(BuildContext context) onNewExpense;
+
+  /// Buttons for the top bar of every screen, such as Sync now.
+  final List<Widget> actions;
 
   @override
   State<AppShell> createState() => AppShellState();
@@ -104,7 +108,10 @@ class AppShellState extends State<AppShell> {
       inset: _bottomLine,
       child: widget.screenBuilder(context, _selected),
     );
-    final appBar = AppBar(title: Text(_selected.label));
+    final appBar = AppBar(
+      title: Text(_selected.label),
+      actions: widget.actions,
+    );
     void newExpense() => widget.onNewExpense(context);
     final bool offersNewExpense = _selected.offersNewExpense;
 
