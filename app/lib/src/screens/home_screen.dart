@@ -640,7 +640,8 @@ class _Legend extends StatelessWidget {
 
   /// The small print a wider window has room for.
   String? _noteFor(BudgetRow row) {
-    if (columns < 2) return null;
+    // A fund says only what was put in and how far behind its goal it is.
+    if (columns < 2 || row.isFund) return null;
     final parts = [
       if (row.isMultiMonth) '${row.monthsRemaining} mo cycle',
       // Nothing here says "behind" unless it is a bill, and a bill says it in
@@ -742,7 +743,9 @@ class _LegendRow extends StatelessWidget {
                           ?.copyWith(color: theme.colorScheme.onSurface),
                       overflow: TextOverflow.ellipsis,
                     ),
-                  if (note != null)
+                  // Never a third line: what is behind matters more than the
+                  // small print, so the small print gives way to it.
+                  if (note != null && behind == null)
                     Text(
                       note!,
                       style: theme.textTheme.bodySmall

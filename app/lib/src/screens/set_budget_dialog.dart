@@ -70,7 +70,6 @@ class SetBudgetDialog extends StatefulWidget {
     this.saveKind = setCategoryKind,
     this.initialCategoryId,
     this.canAddCategory = true,
-    this.now,
     this.current = const {},
   });
 
@@ -96,9 +95,6 @@ class SetBudgetDialog extends StatefulWidget {
   /// budgets rather than about categories.
   final bool canAddCategory;
 
-  /// Today, for the earliest goal date; the clock's when not given.
-  final DateTime? now;
-
   @override
   State<SetBudgetDialog> createState() => _SetBudgetDialogState();
 }
@@ -109,7 +105,9 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
   late List<CategoryDto> _categories = widget.categories;
   late BudgetKind _kind = _kindOf(_categoryId);
   BudgetScope _scope = BudgetScope.everyMonth;
-  DateTime? _goalDate;
+  /// The month a fund's goal is to be reached by, `YYYY-MM`: saved toward
+  /// every month from [SetBudgetDialog.month] up to, not including, this one.
+  String? _goalMonth;
 
   /// Bumped to rebuild the category field after "Add new…" is picked and
   /// then cancelled, so it shows the category it had rather than the entry.
@@ -126,6 +124,12 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
   void initState() {
     super.initState();
     _prefill(_categoryId);
+    // The month-by-month figure under the goal follows the amount.
+    _amount.addListener(_amountChanged);
+  }
+
+  void _amountChanged() {
+    if (_kind == BudgetKind.fund && mounted) setState(() {});
   }
 
   /// Show what [id] is budgeted for this month: its amount, and a fund's goal
@@ -135,14 +139,19 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
     if (row == null || !row.isBudgeted) {
       if (_filled != null && _amount.text == _filled) _amount.clear();
       _filled = null;
-      _goalDate = null;
+      _goalMonth = null;
       return;
     }
     // A fund's figure is its goal; anything else is what a month gets.
     final Cents? amount = row.isFund ? row.budgeted : row.perMonth;
     _filled = amount == null ? '' : formatCents(amount);
     _amount.text = _filled!;
-    _goalDate = row.dueDate == null ? null : DateTime.tryParse(row.dueDate!);
+    // Stored as the last day of the final month saved in; the goal is the
+    // month after it.
+    final String? due = row.dueDate;
+    final String? goal = due == null ? null : addMonths(due.substring(0, 7), 1);
+    // A goal already reached by now is not one to show as still ahead.
+    _goalMonth = goal != null && _monthsUntil(goal) > 0 ? goal : null;
   }
 
   @override
@@ -192,28 +201,40 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
     });
   }
 
-  Future<void> _chooseGoalDate() async {
-    final DateTime now = widget.now ?? DateTime.now();
-    final DateTime first = DateTime(now.year, now.month, now.day);
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: _goalDate ?? DateTime(first.year + 1, first.month, first.day),
-      firstDate: first,
-      lastDate: DateTime(first.year + 50),
-    );
-    if (picked != null && mounted) {
-      setState(() {
-        _goalDate = picked;
-        _problem = null;
-      });
-    }
+  /// The months from this one up to the goal: what the amount is split over.
+  int _monthsUntil(String goal) {
+    int index(String ym) =>
+        int.parse(ym.substring(0, 4)) * 12 + int.parse(ym.substring(5, 7));
+    return index(goal) - index(widget.month);
   }
 
-  String? get _goalDateIso => _goalDate == null
-      ? null
-      : '${_goalDate!.year.toString().padLeft(4, '0')}-'
-          '${_goalDate!.month.toString().padLeft(2, '0')}-'
-          '${_goalDate!.day.toString().padLeft(2, '0')}';
+  /// The last day of the month before [goal], `YYYY-MM-DD`: the core counts
+  /// the due date's own month as one to save in, and "by February" means the
+  /// money is there when February starts.
+  static String _dueFor(String goal) {
+    final DateTime last = DateTime(
+      int.parse(goal.substring(0, 4)),
+      int.parse(goal.substring(5, 7)),
+      0,
+    );
+    return '${last.year.toString().padLeft(4, '0')}-'
+        '${last.month.toString().padLeft(2, '0')}-'
+        '${last.day.toString().padLeft(2, '0')}';
+  }
+
+  /// What to put in each month to reach the goal on time.
+  String? _perMonthNote() {
+    final String? goal = _goalMonth;
+    final Cents? amount = amountValue(_amount.text);
+    if (goal == null || amount == null) return null;
+    final int months = _monthsUntil(goal);
+    final int each = (amount.value + months - 1) ~/ months;
+    final String last = monthLabel(addMonths(goal, -1));
+    return months == 1
+        ? '${formatMoney(fromCore(each))} this month.'
+        : '${formatMoney(fromCore(each))} a month, ${monthLabel(widget.month)} '
+            'through $last.';
+  }
 
   Future<void> _save() async {
     final int? categoryId = _categoryId;
@@ -228,8 +249,8 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
       setState(() => _problem = 'Enter an amount.');
       return;
     }
-    if (_kind == BudgetKind.fund && _goalDate == null) {
-      setState(() => _problem = 'Choose the date of the goal.');
+    if (_kind == BudgetKind.fund && _goalMonth == null) {
+      setState(() => _problem = 'Choose the month of the goal.');
       return;
     }
 
@@ -248,7 +269,7 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
           amount: amount,
           period: BudgetPeriod.byDate,
           month: widget.month,
-          dueDate: _goalDateIso,
+          dueDate: _dueFor(_goalMonth!),
         );
       } else if (_scope == BudgetScope.justThisMonth) {
         await widget.saveForMonth(categoryId, amount, widget.month);
@@ -352,23 +373,30 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
               ),
               const SizedBox(height: 16),
               if (fund)
-                InkWell(
-                  key: const ValueKey('budget-goal-date'),
-                  onTap: _chooseGoalDate,
-                  child: InputDecorator(
-                    decoration: const InputDecoration(
-                      labelText: 'Goal date',
-                      border: OutlineInputBorder(),
-                      suffixIcon: Icon(Icons.calendar_today_outlined),
-                    ),
-                    child: Text(
-                      _goalDate == null
-                          ? 'Choose a date'
-                          : MaterialLocalizations.of(context)
-                              // With the year: a goal is often next year's.
-                              .formatFullDate(_goalDate!),
-                    ),
+                DropdownButtonFormField<String>(
+                  key: const ValueKey('budget-goal-month'),
+                  initialValue: _goalMonth,
+                  isExpanded: true,
+                  menuMaxHeight: 360,
+                  decoration: InputDecoration(
+                    labelText: 'Goal month',
+                    border: const OutlineInputBorder(),
+                    helperText: _perMonthNote(),
                   ),
+                  hint: const Text('Funded by…'),
+                  items: [
+                    // From next month: a goal this month leaves no month to
+                    // save in. Ten years out is far enough for a house.
+                    for (int i = 1; i <= 120; i++)
+                      DropdownMenuItem<String>(
+                        value: addMonths(widget.month, i),
+                        child: Text(monthLabel(addMonths(widget.month, i))),
+                      ),
+                  ],
+                  onChanged: (goal) => setState(() {
+                    _goalMonth = goal;
+                    _problem = null;
+                  }),
                 )
               else
                 SegmentedButton<BudgetScope>(

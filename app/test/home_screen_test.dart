@@ -724,6 +724,16 @@ void main() {
       expect(behind.dx, name.dx);
     });
 
+    testWidgets('says nothing of a cycle, even with room for it',
+        (tester) async {
+      await pump(tester, width: 1400, budget: [
+        budgeted('Vacation', kind: 'fund', budget: 200000, spent: 20000,
+            remaining: 180000, monthsRemaining: 9),
+      ]);
+
+      expect(find.textContaining('cycle'), findsNothing);
+    });
+
     testWidgets('on track says nothing about being behind', (tester) async {
       await pump(tester, budget: [
         budgeted('Vacation', kind: 'fund', budget: 200000, spent: 20000,
@@ -745,5 +755,26 @@ void main() {
       expect(find.text('over'), findsNothing);
       expect(find.text('funded'), findsOneWidget);
     });
+  });
+
+  testWidgets('a row is never more than two lines', (tester) async {
+    await pump(tester, width: 1400, budget: [
+      budgeted('Insurance',
+          budget: 120000,
+          spent: 10000,
+          remaining: 110000,
+          groupIsObligation: true,
+          monthsRemaining: 9,
+          funded: 50000,
+          funding: 'behind',
+          fundingBy: 30000),
+      budgeted('Vacation', kind: 'fund', budget: 200000, spent: 20000,
+          remaining: 180000, monthsRemaining: 9, funding: 'behind',
+          fundingBy: 5000),
+    ]);
+
+    expect(find.text(r'$300.00 behind'), findsOneWidget);
+    expect(find.text(r'$50.00 behind'), findsOneWidget);
+    expect(find.textContaining('cycle'), findsNothing);
   });
 }

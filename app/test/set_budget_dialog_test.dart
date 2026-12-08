@@ -50,6 +50,7 @@ Future<Outbox> pump(
   Size size = const Size(900, 1000),
   Map<int, BudgetRow> current = const {},
   int? initialCategoryId,
+  String month = '2026-08',
 }) async {
   final out = Outbox();
   tester.view.physicalSize = size;
@@ -60,8 +61,7 @@ Future<Outbox> pump(
     MaterialApp(
       home: Scaffold(
         body: SetBudgetDialog(
-          month: '2026-08',
-          now: DateTime(2026, 8, 10),
+          month: month,
           canAddCategory: canAddCategory,
           current: current,
           initialCategoryId: initialCategoryId,
@@ -154,7 +154,8 @@ void main() {
     await choose(tester, 'Vacation');
     // The goal, not the $100 a month it works out to.
     expect(find.widgetWithText(TextField, '2,000.00'), findsOneWidget);
-    expect(find.text('Wednesday, June 30, 2027'), findsOneWidget);
+    // Saved through the end of June: the goal is July.
+    expect(find.text('July 2027'), findsOneWidget);
 
     // Rent has no budget yet: the form is empty again, not still Vacation's.
     await choose(tester, 'Rent');
@@ -302,34 +303,71 @@ void main() {
     expect(out.budgets, hasLength(1));
   });
 
-  testWidgets('a fund asks for a goal date instead of how far it reaches',
+  Future<void> chooseGoal(WidgetTester tester, String month) async {
+    await tester.tap(find.byKey(const ValueKey('budget-goal-month')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(month).last);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('a fund asks for a goal month instead of how far it reaches',
       (tester) async {
     final out = await pump(tester);
     await choose(tester, 'Vacation');
 
     expect(find.byType(SegmentedButton<BudgetScope>), findsNothing);
-    expect(find.text('Goal date'), findsOneWidget);
+    expect(find.text('Goal month'), findsOneWidget);
     expect(
       tester.getTopLeft(find.byType(TextField)).dy,
-      lessThan(tester.getTopLeft(find.text('Goal date')).dy),
-      reason: 'the date is below the amount',
+      lessThan(tester.getTopLeft(find.text('Goal month')).dy),
+      reason: 'the goal is below the amount',
     );
 
     await tester.enterText(find.byType(TextField), '200000');
     await save(tester);
     expect(out.budgets, isEmpty);
-    expect(find.textContaining('date of the goal'), findsOneWidget);
+    expect(find.textContaining('month of the goal'), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('budget-goal-date')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('15'));
-    await tester.tap(find.text('OK'));
-    await tester.pumpAndSettle();
+    await chooseGoal(tester, 'October 2026');
+    expect(
+      find.text(r'$1,000.00 a month, August 2026 through September 2026.'),
+      findsOneWidget,
+    );
     await save(tester);
 
     expect(out.budgets.single.period, BudgetPeriod.byDate);
-    expect(out.budgets.single.dueDate, '2027-08-15');
+    // The last month saved in is September; the money is there by October.
+    expect(out.budgets.single.dueDate, '2026-09-30');
     expect(out.budgets.single.amount.value, 200000);
+  });
+
+  testWidgets(r'$100 by February, set in December, is $50 in each month before',
+      (tester) async {
+    final out = await pump(tester, month: '2026-12');
+    await choose(tester, 'Vacation');
+    await tester.enterText(find.byType(TextField), '10000');
+    await chooseGoal(tester, 'February 2027');
+
+    expect(
+      find.text(r'$50.00 a month, December 2026 through January 2027.'),
+      findsOneWidget,
+    );
+    await save(tester);
+    expect(out.budgets.single.dueDate, '2027-01-31');
+  });
+
+  testWidgets('the earliest goal is next month, saved for this month alone',
+      (tester) async {
+    await pump(tester, month: '2026-12');
+    await choose(tester, 'Vacation');
+    await tester.enterText(find.byType(TextField), '10000');
+    await tester.tap(find.byKey(const ValueKey('budget-goal-month')));
+    await tester.pumpAndSettle();
+    expect(find.text('December 2026'), findsNothing);
+    await tester.tap(find.text('January 2027').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text(r'$100.00 this month.'), findsOneWidget);
   });
 
   testWidgets('an unparseable amount is refused, not read as zero',
