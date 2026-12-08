@@ -114,6 +114,13 @@ pub struct Bundle {
     /// reads it, and a bundle without it is taken to follow on from the last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<Hlc>,
+    /// The uuid of every expense the sender held, not deleted, when it wrote
+    /// this: what the receiver compares its own with (see `sync::ledger`).
+    ///
+    /// Optional on the wire: an older release neither writes nor reads it,
+    /// and a bundle without it is simply not compared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger: Option<Vec<String>>,
     /// Ordered oldest first, so applying them in order is applying them in the
     /// order they happened.
     pub changes: Vec<Change>,
@@ -203,6 +210,7 @@ mod tests {
             seen: BTreeMap::new(),
             complete: None,
             since: None,
+            ledger: None,
             changes,
         }
     }

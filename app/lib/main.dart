@@ -18,6 +18,7 @@ import 'src/screens/inbox_screen.dart';
 import 'src/screens/settings_screen.dart';
 import 'src/screens/home_screen.dart';
 import 'src/shell.dart';
+import 'src/sync/mismatch_dialog.dart';
 import 'src/sync/redraw.dart';
 import 'src/sync/relay_sync.dart';
 import 'src/sync/sync_button.dart';
@@ -185,16 +186,36 @@ class _AccountingAppState extends State<AccountingApp> {
         onHide: widget.relay.flush,
       );
 
+  /// Asks about expenses the devices do not agree on, after any sync.
+  final MismatchPrompt _mismatches = MismatchPrompt();
+
+  /// So a sync that finished in the background can open the popup over
+  /// whatever screen is showing.
+  final GlobalKey<NavigatorState> _navigator = GlobalKey<NavigatorState>();
+
+  /// The sync the popup was last considered after.
+  DateTime? _checkedAfter;
+
+  void _onSyncState() {
+    final at = widget.relay.state.value.lastSyncAt;
+    if (at == null || at == _checkedAfter || !_configured) return;
+    _checkedAfter = at;
+    final context = _navigator.currentContext;
+    if (context != null) unawaited(_mismatches.check(context));
+  }
+
   @override
   void initState() {
     super.initState();
     _redraws.addListener(_onSynced);
+    widget.relay.state.addListener(_onSyncState);
     localEdits.addListener(_onEdited);
     _lifecycle;
   }
 
   @override
   void dispose() {
+    widget.relay.state.removeListener(_onSyncState);
     _lifecycle.dispose();
     localEdits.removeListener(_onEdited);
     _redraws
@@ -216,6 +237,7 @@ class _AccountingAppState extends State<AccountingApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: _navigator,
       // What the system calls the app while it runs — the task switcher on
       // Android, the tab on the web. The drawer keeps "Raven Budgeting",
       // because the demo is a demonstration of that app, not a different one.
@@ -235,7 +257,9 @@ class _AccountingAppState extends State<AccountingApp> {
               key: _shell,
               screenBuilder: _screenFor,
               onNewExpense: _newExpense,
-              actions: [SyncButton(relay: widget.relay)],
+              actions: [
+                SyncButton(relay: widget.relay, prompt: _mismatches),
+              ],
             )
           : Scaffold(
               appBar: AppBar(title: const Text('Welcome')),

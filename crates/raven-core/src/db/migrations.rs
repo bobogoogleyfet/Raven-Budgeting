@@ -60,6 +60,10 @@ pub const MIGRATION_SOURCES: &[(&str, &str)] = &[
         "012_category_kind.sql",
         include_str!("schema/012_category_kind.sql"),
     ),
+    (
+        "013_sync_ledger.sql",
+        include_str!("schema/013_sync_ledger.sql"),
+    ),
 ];
 
 /// The `user_version` a fully migrated database reports.
@@ -119,7 +123,7 @@ mod tests {
 
     #[test]
     fn schema_version_tracks_the_file_list() {
-        assert_eq!(SCHEMA_VERSION, 12);
+        assert_eq!(SCHEMA_VERSION, 13);
         assert_eq!(MIGRATION_SOURCES[0].0, "001_init.sql");
         assert_eq!(MIGRATION_SOURCES[1].0, "002_food_rate.sql");
         assert_eq!(MIGRATION_SOURCES[2].0, "003_utah_rates.sql");
@@ -132,6 +136,7 @@ mod tests {
         assert_eq!(MIGRATION_SOURCES[9].0, "010_sync_resend.sql");
         assert_eq!(MIGRATION_SOURCES[10].0, "011_sync_forwarding.sql");
         assert_eq!(MIGRATION_SOURCES[11].0, "012_category_kind.sql");
+        assert_eq!(MIGRATION_SOURCES[12].0, "013_sync_ledger.sql");
         assert!(MIGRATION_SOURCES.iter().all(|(_, sql)| !sql.is_empty()));
     }
 }

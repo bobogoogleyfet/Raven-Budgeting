@@ -212,6 +212,41 @@ pub async fn forget_peer(device: String) -> Result<bool, String> {
     sync_service::forget_peer(&db, &device).map_err(to_message)
 }
 
+/// An expense held here that another device does not have.
+pub struct SyncMismatchDto {
+    /// The device that lacks it.
+    pub device: String,
+    pub expense: crate::api::transactions::TxnSummaryDto,
+}
+
+/// Every expense held here that a device this one syncs with lacks, oldest
+/// first: what a sync could not settle by itself (`raven_core::sync::ledger`).
+pub async fn sync_mismatches() -> Result<Vec<SyncMismatchDto>, String> {
+    let db = db::locked()?;
+    let found = raven_core::sync::ledger::mismatches(&db).map_err(to_message)?;
+    let mut out = Vec::with_capacity(found.len());
+    for m in found {
+        let txn = raven_core::repo::transactions::get(&db, m.txn_id).map_err(to_message)?;
+        out.push(SyncMismatchDto {
+            device: m.peer,
+            expense: crate::api::transactions::summarise(&txn),
+        });
+    }
+    Ok(out)
+}
+
+/// Keep an expense another device lacks, and send it to that device again.
+pub async fn keep_mismatched_expense(id: i64) -> Result<(), String> {
+    let db = db::locked()?;
+    raven_core::sync::ledger::keep(&db, raven_core::TxnId::new(id)).map_err(to_message)
+}
+
+/// Delete an expense another device lacks, here and so everywhere.
+pub async fn delete_mismatched_expense(id: i64) -> Result<(), String> {
+    let db = db::locked()?;
+    raven_core::sync::ledger::discard(&db, raven_core::TxnId::new(id)).map_err(to_message)
+}
+
 /// Where a sync group's bundles wait on a relay, and the right to read them.
 ///
 /// Both come from the pairing phrase (`docs/relay.md`), worked out here so

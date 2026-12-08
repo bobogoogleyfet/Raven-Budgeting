@@ -48,6 +48,7 @@ pub mod crypto;
 pub mod device;
 pub mod entity;
 pub mod hlc;
+pub mod ledger;
 pub mod merge;
 pub mod relay;
 

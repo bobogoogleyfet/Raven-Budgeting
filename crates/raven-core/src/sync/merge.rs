@@ -243,6 +243,7 @@ pub fn export(db: &Db, peer: &str, now_millis: u64) -> Result<Bundle> {
         // A mark that does not parse goes as nothing, which the receiver
         // reads as "everything" — the safe direction to be wrong in.
         since: since.as_deref().and_then(|text| text.parse().ok()),
+        ledger: Some(super::ledger::live(db)?),
         changes,
     })
 }
@@ -312,7 +313,7 @@ pub fn mark_sent(db: &Db, peer: &str, bundle: &Bundle) -> Result<()> {
                                 END",
         rusqlite::params![peer, bundle.at.to_string(), carried, sent_at, told],
     )?;
-    Ok(())
+    super::ledger::mark_told(db, peer, bundle)
 }
 
 /// Apply a bundle.
@@ -339,7 +340,18 @@ pub fn import(db: &Db, bundle: &Bundle, now_millis: u64) -> Result<Applied> {
     refuse_from_the_future(bundle, &ours, now_millis)?;
     // One transaction, so a change the schema refuses part-way through takes
     // every change before it with it, along with the clock and the watermarks.
-    db.with_tx(|_| apply(db, bundle, &ours, now_millis))
+    //
+    // Whether the two should then hold the same expenses is decided before
+    // anything is applied, from what this device had written by then; the
+    // comparison is made after, against what it holds once the bundle is in.
+    db.with_tx(|_| {
+        let fair = super::ledger::fair_to_compare(db, bundle, &ours)?;
+        let applied = apply(db, bundle, &ours, now_millis)?;
+        if fair {
+            super::ledger::compare(db, bundle)?;
+        }
+        Ok(applied)
+    })
 }
 
 /// Refuse a bundle dated more than [`MAX_AHEAD_MILLIS`] past `now_millis`, or
@@ -819,7 +831,10 @@ pub fn export_if_due(db: &Db, peer: &str, now_millis: u64) -> Result<Option<Bund
     let bundle = export(db, peer, now_millis)?;
     let worth_it = !bundle.is_empty()
         || watermark(db, peer, "sent_through")?.is_none()
-        || acknowledgement_due(db, peer, now_millis)?;
+        || acknowledgement_due(db, peer, now_millis)?
+        // The expenses held here changed since the peer was last told: it
+        // cannot check it holds the same ones without the new list.
+        || super::ledger::due(db, peer)?;
     Ok(worth_it.then_some(bundle))
 }
 

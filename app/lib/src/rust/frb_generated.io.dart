@@ -151,6 +151,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<SubtotalRowDto> dco_decode_list_subtotal_row_dto(dynamic raw);
 
   @protected
+  List<SyncMismatchDto> dco_decode_list_sync_mismatch_dto(dynamic raw);
+
+  @protected
   List<TxnSummaryDto> dco_decode_list_txn_summary_dto(dynamic raw);
 
   @protected
@@ -221,6 +224,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SupersededDto dco_decode_superseded_dto(dynamic raw);
+
+  @protected
+  SyncMismatchDto dco_decode_sync_mismatch_dto(dynamic raw);
 
   @protected
   SyncStatusDto dco_decode_sync_status_dto(dynamic raw);
@@ -386,6 +392,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<SyncMismatchDto> sse_decode_list_sync_mismatch_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<TxnSummaryDto> sse_decode_list_txn_summary_dto(
     SseDeserializer deserializer,
   );
@@ -466,6 +477,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SupersededDto sse_decode_superseded_dto(SseDeserializer deserializer);
+
+  @protected
+  SyncMismatchDto sse_decode_sync_mismatch_dto(SseDeserializer deserializer);
 
   @protected
   SyncStatusDto sse_decode_sync_status_dto(SseDeserializer deserializer);
@@ -687,6 +701,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_sync_mismatch_dto(
+    List<SyncMismatchDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_txn_summary_dto(
     List<TxnSummaryDto> self,
     SseSerializer serializer,
@@ -790,6 +810,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_superseded_dto(SupersededDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_sync_mismatch_dto(
+    SyncMismatchDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_sync_status_dto(SyncStatusDto self, SseSerializer serializer);

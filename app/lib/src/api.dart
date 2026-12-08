@@ -1082,6 +1082,44 @@ Future<List<PeerSummary>> peerSummaries() async {
 /// holds the phrase can come back by joining again, or simply by sending.
 ///
 /// False when no such device was known, which is not an error.
+/// An expense held here that another device does not have: what a sync could
+/// not settle by itself.
+class SyncMismatch {
+  const SyncMismatch({required this.device, required this.expense});
+
+  /// The device that lacks it.
+  final String device;
+  final TxnSummary expense;
+}
+
+/// Every expense held here that a device this one syncs with lacks.
+Future<List<SyncMismatch>> syncMismatches() async {
+  final rows = await rust_sync.syncMismatches();
+  return [
+    for (final r in rows)
+      SyncMismatch(
+        device: r.device,
+        expense: TxnSummary(
+          id: r.expense.id,
+          txnDate: r.expense.txnDate,
+          merchantName: r.expense.merchantName,
+          total: fromCore(r.expense.total),
+          taxIsEstimated: r.expense.taxIsEstimated,
+          needsReview: r.expense.needsReview,
+          categories: r.expense.categories,
+        ),
+      ),
+  ];
+}
+
+/// Keep an expense another device lacks, and send it to that device again.
+Future<void> keepMismatchedExpense(int id) =>
+    _edit(rust_sync.keepMismatchedExpense(id: id));
+
+/// Delete an expense another device lacks, here and so everywhere.
+Future<void> deleteMismatchedExpense(int id) =>
+    _edit(rust_sync.deleteMismatchedExpense(id: id));
+
 Future<bool> forgetPeer({required String device}) =>
     rust_sync.forgetPeer(device: device);
 

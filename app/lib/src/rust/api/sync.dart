@@ -7,6 +7,8 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
+import 'transactions.dart';
+
 // These functions are ignored because they are not marked as `pub`: `checked_phrase`, `checked_relay_url`, `now_millis`, `rendered`, `resolve_peer`
 
 /// This device's name within the sync group, minting one if it has never had
@@ -88,6 +90,19 @@ Future<List<PeerSummaryDto>> peerSummaries() =>
 /// twice is forgetting once.
 Future<bool> forgetPeer({required String device}) =>
     RustLib.instance.api.crateApiSyncForgetPeer(device: device);
+
+/// Every expense held here that a device this one syncs with lacks, oldest
+/// first: what a sync could not settle by itself (`raven_core::sync::ledger`).
+Future<List<SyncMismatchDto>> syncMismatches() =>
+    RustLib.instance.api.crateApiSyncSyncMismatches();
+
+/// Keep an expense another device lacks, and send it to that device again.
+Future<void> keepMismatchedExpense({required int id}) =>
+    RustLib.instance.api.crateApiSyncKeepMismatchedExpense(id: id);
+
+/// Delete an expense another device lacks, here and so everywhere.
+Future<void> deleteMismatchedExpense({required int id}) =>
+    RustLib.instance.api.crateApiSyncDeleteMismatchedExpense(id: id);
 
 /// The relay mailbox and token a pairing phrase names.
 ///
@@ -403,6 +418,26 @@ class RelaySyncDto {
           enabled == other.enabled &&
           url == other.url &&
           phrase == other.phrase;
+}
+
+/// An expense held here that another device does not have.
+class SyncMismatchDto {
+  /// The device that lacks it.
+  final String device;
+  final TxnSummaryDto expense;
+
+  const SyncMismatchDto({required this.device, required this.expense});
+
+  @override
+  int get hashCode => device.hashCode ^ expense.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SyncMismatchDto &&
+          runtimeType == other.runtimeType &&
+          device == other.device &&
+          expense == other.expense;
 }
 
 /// Where this database has got to with the devices it syncs with.

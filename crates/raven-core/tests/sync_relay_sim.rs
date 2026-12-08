@@ -594,7 +594,9 @@ fn a_forgotten_device_is_sent_nothing_and_can_come_back() {
     assert_eq!(summaries.len(), 1);
     assert_eq!(summaries[0].device, id(&j));
     assert_eq!(summaries[0].last_received_millis, Some(t + DAY + 1));
-    assert_eq!(summaries[0].last_sent_millis, None, "I has sent J nothing");
+    // I has sent J one bundle: no changes, only the list of the expenses it
+    // holds, which J had not been told (see `sync::ledger`).
+    assert!(summaries[0].last_sent_millis.is_some());
     let from_j = merge::peer_summaries(&j).expect("summaries");
     assert_eq!(from_j[0].device, id(&i));
     let sent = from_j[0]
