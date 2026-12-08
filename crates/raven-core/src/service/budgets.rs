@@ -588,7 +588,7 @@ mod tests {
 
         let rows = budget_status(&db, ym(2026, 8)).unwrap();
         // The three system categories are is_budgeted = 0 and must not appear.
-        assert_eq!(rows.len(), 21);
+        assert_eq!(rows.len(), 22);
         assert!(rows.iter().all(|r| r.category_name != "Uncategorized"));
 
         let groceries_row = rows.iter().find(|r| r.category_id == groceries).unwrap();

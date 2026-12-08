@@ -15,7 +15,7 @@
 //! archived "Fitness" does not get it resurrected, and a user who renamed
 //! "Gas" to "Petrol" does not end up with both.
 
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::db::{Db, new_uuid};
 use crate::error::Result;
@@ -50,7 +50,10 @@ const SEED_VERSION_KEY: &str = "seed_version";
 /// The flag alone does not fix an upgraded install: it says which rate to
 /// reach for, and the *location* has to have one. Filling that in is
 /// `service::rates::ensure_installed`'s backfill.
-const SEED_VERSION: i64 = 5;
+///
+/// 6: "Personal Care" again, this time as the haircut-and-nails category beside
+/// Toiletries rather than another name for it. See [`TOILETRIES_RENAME`].
+const SEED_VERSION: i64 = 6;
 
 /// A seed category. `rollover` seeds [`budget_line.rollover`] for lines later
 /// created against it.
@@ -193,6 +196,20 @@ struct SeedGroup {
     categories: &'static [SeedCategory],
 }
 
+/// The first release's "Personal Care" was what is now Toiletries.
+///
+/// Kept apart from [`SEED_RENAMES`] because "Personal Care" is a seeded name
+/// again from seed version 6, for something else. Applied unconditionally, the
+/// rename would find the *new* Personal Care whenever Toiletries was free — a
+/// user who deleted Toiletries or renamed it "Drugstore" would see their
+/// haircuts quietly refiled as Toiletries on the next launch. So it runs only
+/// for a database last seeded before the new category existed.
+const TOILETRIES_RENAME: (&str, &str) = ("Personal Care", "Toiletries");
+
+/// The seed version that brought "Personal Care" back. See
+/// [`TOILETRIES_RENAME`].
+const PERSONAL_CARE_SEED_VERSION: i64 = 6;
+
 /// The default taxonomy. Group and category order here becomes `sort_order`
 /// 100, 200, 300 … — sparse, so dragging one category to a new position
 /// rewrites one row instead of renumbering the whole list.
@@ -229,6 +246,11 @@ static SEED_GROUPS: &[SeedGroup] = &[
             SeedCategory::billed("Gas"),
             SeedCategory::user("Household"),
             SeedCategory::user("Toiletries"),
+            // Haircuts, nails, waxing: services, where Toiletries is goods off
+            // a shelf. Utah does not tax personal grooming services, so the
+            // price is the whole bill. A bottle of salon shampoo bought on the
+            // way out is taxed, and belongs in Toiletries.
+            SeedCategory::user("Personal Care").untaxed(),
         ],
     },
     SeedGroup {
@@ -327,7 +349,6 @@ const SEED_RENAMES: &[(&str, &str)] = &[
     ("Restaurants & Takeout", "Restaurants"),
     ("Gas/Fuel", "Gas"),
     ("Household Supplies", "Household"),
-    ("Personal Care", "Toiletries"),
     ("Auto Maintenance", "Car Repair"),
     ("Medical & Dental", "Medical"),
 ];
@@ -417,6 +438,20 @@ pub fn seed_defaults(db: &Db) -> Result<()> {
             rename_group(tx, old, new)?;
         }
         for (old, new) in SEED_RENAMES {
+            rename_category(tx, old, new)?;
+        }
+        // A fresh database has no version yet, and no Personal Care either,
+        // so the rename finds nothing to do.
+        let seeded_version: i64 = tx
+            .query_row(
+                "SELECT CAST(value AS INTEGER) FROM app_setting WHERE key = ?1",
+                params![SEED_VERSION_KEY],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        if seeded_version < PERSONAL_CARE_SEED_VERSION {
+            let (old, new) = TOILETRIES_RENAME;
             rename_category(tx, old, new)?;
         }
         for (gi, group) in SEED_GROUPS.iter().enumerate() {
@@ -706,7 +741,7 @@ mod tests {
         // Seven: the six the app started with, plus Education, which seeds as
         // a group with nothing in it.
         assert_eq!(count(&db, "SELECT count(*) FROM category_group"), 7);
-        assert_eq!(count(&db, "SELECT count(*) FROM category"), 24);
+        assert_eq!(count(&db, "SELECT count(*) FROM category"), 25);
         assert_eq!(
             count(
                 &db,
@@ -784,7 +819,7 @@ mod tests {
             )
             .unwrap();
         seed_defaults(&db).unwrap();
-        assert_eq!(count(&db, "SELECT count(*) FROM category"), 24);
+        assert_eq!(count(&db, "SELECT count(*) FROM category"), 25);
         assert_eq!(
             count(
                 &db,
@@ -878,5 +913,99 @@ mod tests {
             )
             .unwrap();
         assert_eq!(v, SEED_VERSION.to_string());
+    }
+
+    fn names_in_frequent(db: &Db) -> Vec<String> {
+        db.conn()
+            .prepare(
+                "SELECT c.name FROM category c JOIN category_group g ON g.id = c.group_id
+                  WHERE g.name = 'Frequent' ORDER BY c.name",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    fn set_seed_version(db: &Db, v: i64) {
+        db.conn()
+            .execute(
+                "UPDATE app_setting SET value = ?2 WHERE key = ?1",
+                params![SEED_VERSION_KEY, v.to_string()],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn personal_care_is_an_untaxed_category_beside_toiletries() {
+        let db = seeded();
+        assert!(names_in_frequent(&db).contains(&"Personal Care".to_string()));
+        assert!(names_in_frequent(&db).contains(&"Toiletries".to_string()));
+        assert_eq!(
+            count(
+                &db,
+                "SELECT taxable FROM category WHERE name = 'Personal Care'"
+            ),
+            0
+        );
+    }
+
+    #[test]
+    fn a_first_release_personal_care_still_becomes_toiletries() {
+        // A database from before the rename: what is now Toiletries is still
+        // called Personal Care, and its id carries the history.
+        let db = seeded();
+        db.conn()
+            .execute("DELETE FROM category WHERE name = 'Personal Care'", [])
+            .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE category SET name = 'Personal Care' WHERE name = 'Toiletries'",
+                [],
+            )
+            .unwrap();
+        let old_id = count(&db, "SELECT id FROM category WHERE name = 'Personal Care'");
+        set_seed_version(&db, 5);
+
+        seed_defaults(&db).unwrap();
+
+        assert_eq!(
+            count(&db, "SELECT id FROM category WHERE name = 'Toiletries'"),
+            old_id
+        );
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM category WHERE name = 'Personal Care'"
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn the_new_personal_care_is_not_renamed_when_toiletries_is_gone() {
+        let db = seeded();
+        db.conn()
+            .execute(
+                "UPDATE category SET name = 'Drugstore' WHERE name = 'Toiletries'",
+                [],
+            )
+            .unwrap();
+        let id = count(&db, "SELECT id FROM category WHERE name = 'Personal Care'");
+
+        seed_defaults(&db).unwrap();
+
+        assert_eq!(
+            count(&db, "SELECT id FROM category WHERE name = 'Personal Care'"),
+            id
+        );
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM category WHERE name = 'Drugstore'"
+            ),
+            1
+        );
     }
 }
