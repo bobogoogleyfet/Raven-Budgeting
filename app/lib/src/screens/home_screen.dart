@@ -598,8 +598,9 @@ class _Legend extends StatelessWidget {
   static bool _wentOver(BudgetRow row) => row.isOver || !row.isBudgeted;
 
   /// A bill: money owed, from a group the core marks as owed (Bills), rather
-  /// than money to spend from — so what matters is how much is still to pay,
-  /// not how much is "left". Only a bill ever says "behind" here.
+  /// than money to spend from — so what matters is how much has been paid and
+  /// how much is still owed, not how much "remains". Only a bill or a fund
+  /// ever says "behind" here.
   static bool _isBill(BudgetRow row) => row.isBudgeted && row.groupIsObligation;
 
   /// A bill that comes due once a cycle — a yearly premium — and is paid a
@@ -609,32 +610,31 @@ class _Legend extends StatelessWidget {
 
   /// The figure beside a category, and the word after it.
   ///
-  /// Over budget says by how much. A monthly bill says what is still to pay
-  /// this month — "behind", the core's funding figure — and "paid" once
-  /// nothing is; rent is never "left". A yearly bill says how much of the
-  /// year has been put aside, out of the whole (see [_LegendRow.total]).
-  /// Anything else says what is left of its budget.
+  /// Over budget says by how much. A monthly bill says what has been paid this
+  /// month, and a yearly bill what has been paid toward the year, out of the
+  /// whole (see [_LegendRow.total]); what either still owes is on a line of
+  /// its own ([_behindLine]). A fund says what was put in this month.
+  /// Anything else says what remains of its budget.
   static (Cents?, String?) _figure(BudgetRow row) {
     // With no budget, everything spent is over.
     if (!row.isBudgeted) return (row.spentThisMonth, 'over');
     // A fund: what was put into it this month, filed under it.
     if (row.isFund) return (row.spentThisMonth, 'funded');
     if (row.isOver) return (row.overspentBy!, 'over');
-    if (_yearlyBill(row)) return (row.funded ?? zero, 'funded');
-    if (_isBill(row)) {
-      return row.funding == 'behind' ? (row.fundingBy, 'behind') : (null, 'paid');
-    }
+    // A bill says what has been paid; what is still owed goes under its name.
+    if (_yearlyBill(row)) return (row.funded ?? zero, 'paid');
+    if (_isBill(row)) return (row.spentThisMonth, 'paid');
     return (row.remaining!, 'remaining');
   }
 
-  /// A yearly bill short of its schedule says by how much, on a line of its
-  /// own and at every width: it is the one thing about the bill that needs
+  /// A bill short of its schedule says by how much, on a line of its own and
+  /// at every width: it is the one thing about the bill that needs
   /// doing something about.
   ///
   /// A fund says the same about its goal: how far short it is of where it
   /// should be by now to get there by the goal date.
   static String? _behindLine(BudgetRow row) =>
-      (_yearlyBill(row) || row.isFund) && row.funding == 'behind'
+      (_isBill(row) || row.isFund) && row.funding == 'behind'
           ? '${formatMoney(row.fundingBy)} behind'
           : null;
 
@@ -673,15 +673,15 @@ class _LegendRow extends StatelessWidget {
   /// screen.
   final Cents? amount;
 
-  /// After the figure: "left", "over", "behind", "funded" — or on its own,
-  /// "paid".
+  /// After the figure: "remaining", "over", "paid" or "funded".
   final String? word;
 
   /// What [amount] is out of, shown as `amount / total`: a yearly bill's
   /// whole year, against what has been put aside of it.
   final Cents? total;
 
-  /// How far a yearly bill is behind its schedule, in words, under its name.
+  /// How far a bill or a fund is behind its schedule, in words, under its
+  /// name.
   final String? behind;
 
   final bool over;

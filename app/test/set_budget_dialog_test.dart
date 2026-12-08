@@ -48,6 +48,8 @@ Future<Outbox> pump(
   Object? error,
   bool canAddCategory = false,
   Size size = const Size(900, 1000),
+  Map<int, BudgetRow> current = const {},
+  int? initialCategoryId,
 }) async {
   final out = Outbox();
   tester.view.physicalSize = size;
@@ -61,6 +63,8 @@ Future<Outbox> pump(
           month: '2026-08',
           now: DateTime(2026, 8, 10),
           canAddCategory: canAddCategory,
+          current: current,
+          initialCategoryId: initialCategoryId,
           categories: categories ?? standard,
           save: ({
             required int categoryId,
@@ -105,7 +109,68 @@ BudgetKind kindShown(WidgetTester tester) => tester
     .selected
     .single;
 
+BudgetRow row(int id, String name, int cents,
+        {String kind = 'limit', String? dueDate}) =>
+    BudgetRow(
+      categoryId: id,
+      categoryName: name,
+      groupName: 'Frequent',
+      budgeted: fromCore(cents),
+      perMonth: fromCore(kind == 'fund' ? 10000 : cents),
+      funded: null,
+      spentCycle: fromCore(0),
+      remaining: fromCore(cents),
+      overspentBy: fromCore(0),
+      spentThisMonth: fromCore(0),
+      groupIsObligation: kind == 'bill',
+      contributedThisMonth: null,
+      isSinkingFund: false,
+      funding: 'on track',
+      fundingBy: fromCore(0),
+      monthsRemaining: 1,
+      kind: kind,
+      dueDate: dueDate,
+    );
+
+final Map<int, BudgetRow> thisMonth = {
+  1: row(1, 'Groceries', 60000),
+  3: row(3, 'Vacation', 200000, kind: 'fund', dueDate: '2027-06-30'),
+};
+
 void main() {
+  testWidgets('a category opened from its row shows what it is set to',
+      (tester) async {
+    await pump(tester, current: thisMonth, initialCategoryId: 1);
+    expect(find.widgetWithText(TextField, '600.00'), findsOneWidget);
+  });
+
+  testWidgets('picking a category fills in its budget, and a fund its goal',
+      (tester) async {
+    await pump(tester, current: thisMonth);
+
+    await choose(tester, 'Groceries');
+    expect(find.widgetWithText(TextField, '600.00'), findsOneWidget);
+
+    await choose(tester, 'Vacation');
+    // The goal, not the $100 a month it works out to.
+    expect(find.widgetWithText(TextField, '2,000.00'), findsOneWidget);
+    expect(find.text('Wednesday, June 30, 2027'), findsOneWidget);
+
+    // Rent has no budget yet: the form is empty again, not still Vacation's.
+    await choose(tester, 'Rent');
+    expect(find.widgetWithText(TextField, '2,000.00'), findsNothing);
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        isEmpty);
+  });
+
+  testWidgets('an amount someone typed is kept when the category changes',
+      (tester) async {
+    await pump(tester, current: thisMonth);
+    await tester.enterText(find.byType(TextField), '12345');
+    await choose(tester, 'Rent');
+    expect(find.widgetWithText(TextField, '123.45'), findsOneWidget);
+  });
+
   testWidgets('titled Set a Budget, with Cancel and Save Budget',
       (tester) async {
     await pump(tester);

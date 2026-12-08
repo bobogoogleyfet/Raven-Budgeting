@@ -508,20 +508,25 @@ void main() {
   });
 
   group('a bill', () {
-    testWidgets('says what is still to pay, as behind, not left',
-        (tester) async {
+    testWidgets('says what has been paid, and what is still owed under its '
+        'name', (tester) async {
       await pump(tester, budget: [
         budgeted('Rent',
             budget: 150000,
-            spent: 0,
-            remaining: 150000,
+            spent: 50000,
+            remaining: 100000,
             groupIsObligation: true,
             funding: 'behind',
-            fundingBy: 150000),
+            fundingBy: 100000),
       ]);
 
-      expect(find.text(r'$1,500.00'), findsWidgets);
-      expect(find.text('behind'), findsOneWidget);
+      expect(find.text(r'$500.00'), findsOneWidget);
+      expect(find.text('paid'), findsOneWidget);
+      expect(find.text(r'$1,000.00 behind'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text(r'$1,000.00 behind')).dy,
+        greaterThan(tester.getTopLeft(find.text('Rent')).dy),
+      );
       expect(find.text('remaining'), findsNothing);
     });
 
@@ -534,9 +539,10 @@ void main() {
             groupIsObligation: true),
       ]);
 
+      expect(find.text(r'$450.00'), findsOneWidget);
       expect(find.text('paid'), findsOneWidget);
       expect(find.text('remaining'), findsNothing);
-      expect(find.text('behind'), findsNothing);
+      expect(find.textContaining('behind'), findsNothing);
     });
   });
 
@@ -645,7 +651,7 @@ void main() {
 
       expect(find.text(r'$800.00'), findsOneWidget);
       expect(find.text(r'/ $1,200.00'), findsOneWidget);
-      expect(find.text('funded'), findsOneWidget);
+      expect(find.text('paid'), findsOneWidget);
       expect(find.textContaining('behind'), findsNothing);
       expect(find.text('remaining'), findsNothing);
     });

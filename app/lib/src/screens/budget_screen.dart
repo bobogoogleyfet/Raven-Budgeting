@@ -113,6 +113,14 @@ class _BudgetScreenState extends State<BudgetScreen> {
       if (mounted) setState(() => _note = 'Could not load categories: $error');
       return;
     }
+    // What this month already has, to fill the form in with. Without it the
+    // form is merely empty, so a failure here is not worth stopping for.
+    final Map<int, BudgetRow> current = {};
+    try {
+      for (final r in await _rows) {
+        current[r.categoryId] = r;
+      }
+    } catch (_) {}
     if (!mounted) return;
 
     final result = await showDialog<Superseded>(
@@ -121,6 +129,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
         categories: categories,
         month: _month,
         initialCategoryId: row?.categoryId,
+        current: current,
       ),
     );
     if (result == null || !mounted) return;

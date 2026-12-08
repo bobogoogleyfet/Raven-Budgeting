@@ -71,7 +71,12 @@ class SetBudgetDialog extends StatefulWidget {
     this.initialCategoryId,
     this.canAddCategory = true,
     this.now,
+    this.current = const {},
   });
+
+  /// What each category is budgeted for [month] already, by category id, so
+  /// picking one shows what it is set to rather than an empty form.
+  final Map<int, BudgetRow> current;
 
   final List<CategoryDto> categories;
 
@@ -113,6 +118,33 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
   bool _saving = false;
   String? _problem;
 
+  /// The amount last filled in from [SetBudgetDialog.current], so picking a
+  /// category with no budget clears it, but not an amount someone typed.
+  String? _filled;
+
+  @override
+  void initState() {
+    super.initState();
+    _prefill(_categoryId);
+  }
+
+  /// Show what [id] is budgeted for this month: its amount, and a fund's goal
+  /// date. Its kind comes from the category.
+  void _prefill(int? id) {
+    final BudgetRow? row = id == null ? null : widget.current[id];
+    if (row == null || !row.isBudgeted) {
+      if (_filled != null && _amount.text == _filled) _amount.clear();
+      _filled = null;
+      _goalDate = null;
+      return;
+    }
+    // A fund's figure is its goal; anything else is what a month gets.
+    final Cents? amount = row.isFund ? row.budgeted : row.perMonth;
+    _filled = amount == null ? '' : formatCents(amount);
+    _amount.text = _filled!;
+    _goalDate = row.dueDate == null ? null : DateTime.tryParse(row.dueDate!);
+  }
+
   @override
   void dispose() {
     _amount.dispose();
@@ -146,6 +178,7 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
           _categories = [..._categories, created];
           _categoryId = created.id;
           _kind = BudgetKind.of(created.kind);
+          _prefill(created.id);
           _problem = null;
         }
       });
@@ -154,6 +187,7 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
     setState(() {
       _categoryId = id;
       _kind = _kindOf(id);
+      _prefill(id);
       _problem = null;
     });
   }
@@ -331,7 +365,8 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
                       _goalDate == null
                           ? 'Choose a date'
                           : MaterialLocalizations.of(context)
-                              .formatMediumDate(_goalDate!),
+                              // With the year: a goal is often next year's.
+                              .formatFullDate(_goalDate!),
                     ),
                   ),
                 )
