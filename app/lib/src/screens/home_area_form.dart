@@ -293,9 +293,8 @@ class _HomeAreaFormState extends State<HomeAreaForm> {
           Text('Home area', style: theme.textTheme.titleMedium),
           const SizedBox(height: 8),
           Text(
-            "Every expense is taxed at this area's rate unless it names another "
-            'location. Changing it affects what the next expense estimates, '
-            'never what is already filed.',
+            'New expenses are taxed at this area’s rate unless they name '
+            'another place.',
             style: theme.textTheme.bodyMedium
                 ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
           ),
@@ -399,9 +398,8 @@ class _HomeAreaFormState extends State<HomeAreaForm> {
         ),
         if (!widget.canRefresh && widget.install != null)
           Text(
-            'Raven cannot download the rate table from here. Each quarter the '
-            'Utah State Tax Commission publishes it as a spreadsheet on '
-            'tax.utah.gov; download it and import it with the button above.',
+            'Each quarter, download the rate spreadsheet from tax.utah.gov and '
+            'import it with the button above.',
             style: theme.textTheme.bodySmall
                 ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
           ),

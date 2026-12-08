@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../api.dart' as api;
 import '../api.dart'
@@ -13,6 +14,7 @@ import '../api.dart'
         SubtotalDraft;
 import '../dates.dart';
 import '../money.dart';
+import '../receipt_lines.dart';
 import '../widgets/cents_field.dart';
 import '../widgets/combobox.dart';
 import '../widgets/date_field.dart';
@@ -25,6 +27,20 @@ import 'review_dialog.dart';
 /// answers can land out of order, so the panel briefly shows the numbers for
 /// "154.3" after the ones for "154.32".
 const Duration _settle = Duration(milliseconds: 150);
+
+/// How far in from the form's right edge every amount ends: the width of the
+/// remove buttons beside the item boxes, so the subtotal, the items and the
+/// totals make one column.
+const double _amountEdge = 48;
+
+/// Categories a receipt is never split from, by name in lower case — see
+/// `_mainTakesAll`.
+const Set<String> _neverSplit = {
+  'gas',
+  'car payment',
+  'car payments',
+  'tithing',
+};
 
 /// The core calls this screen makes, in one place so a test can stand in for
 /// them without a database.
@@ -50,21 +66,53 @@ class EntryApi {
   final Future<int> Function(SubtotalDraft draft) saveSubtotals;
 }
 
-/// One entered line: a category and what it came to before tax.
-class _RowState {
-  _RowState();
+/// One item's price, before tax, in a box of its own.
+class _Price {
+  final TextEditingController text = TextEditingController();
+  final FocusNode focus = FocusNode();
 
-  int? categoryId;
+  void dispose() {
+    text.dispose();
+    focus.dispose();
+  }
+}
+
+/// One category other than the main one: which it is, how many lines of the
+/// receipt are in it, and a box for each.
+class _Group {
+  /// The category, picked from the same list as the main one.
   final TextEditingController category = TextEditingController();
-  final TextEditingController amount = TextEditingController();
   final FocusNode categoryFocus = FocusNode();
-  final FocusNode amountFocus = FocusNode();
+  CategoryDto? chosen;
+  final TextEditingController count = TextEditingController();
+  final FocusNode countFocus = FocusNode();
+  final List<_Price> prices = [];
+
+  bool get isBlank =>
+      category.text.trim().isEmpty &&
+      prices.every((p) => p.text.text.trim().isEmpty);
+
+  GroupText get typed =>
+      GroupText(chosen, [for (final p in prices) amountValue(p.text.text)]);
+
+  /// Give the group [n] boxes, keeping what was typed in the ones that stay.
+  void resize(int n) {
+    while (prices.length < n) {
+      prices.add(_Price());
+    }
+    while (prices.length > n) {
+      prices.removeLast().dispose();
+    }
+  }
 
   void dispose() {
     category.dispose();
-    amount.dispose();
     categoryFocus.dispose();
-    amountFocus.dispose();
+    count.dispose();
+    countFocus.dispose();
+    for (final price in prices) {
+      price.dispose();
+    }
   }
 }
 
@@ -87,6 +135,12 @@ class _RowState {
 ///
 /// That is also why this file contains no arithmetic. It never adds two
 /// subtotals and never applies a rate; it asks, and it renders.
+///
+/// # A long receipt is two numbers
+///
+/// The receipt's subtotal, and the few lines that are not the main category.
+/// The main category gets the rest — see `receipt_lines.dart` for the rules,
+/// including how a rebate is entered.
 class EntryScreen extends StatefulWidget {
   const EntryScreen({super.key, this.onSaved, this.core = const EntryApi()});
 
@@ -103,13 +157,30 @@ class _EntryScreenState extends State<EntryScreen> {
   final TextEditingController _merchant = TextEditingController();
   final TextEditingController _place = TextEditingController();
   final TextEditingController _note = TextEditingController();
-  final List<_RowState> _rows = [_RowState()];
+
+  /// The receipt's printed subtotal: optional, and when typed, what the main
+  /// category's share is worked out from.
+  final TextEditingController _subtotal = TextEditingController();
+  final FocusNode _subtotalFocus = FocusNode();
+
+  /// The category everything not said otherwise goes to.
+  final TextEditingController _main = TextEditingController();
+  final FocusNode _mainFocus = FocusNode();
+  CategoryDto? _mainCategory;
+
+  /// The categories other than the main one, each with its items.
+  final List<_Group> _groups = [_Group()];
 
   /// Enter moves on: the field is done, the form is not. The chain runs date →
-  /// store → category → amount → the next row, which is the order a receipt is
-  /// read in.
+  /// store → subtotal → main category → each other category, its
+  /// item count and its items → note → Save, which is the
+  /// order a receipt is read in.
   final FocusNode _merchantFocus = FocusNode();
   final FocusNode _noteFocus = FocusNode();
+
+  /// The Save expense button, which Enter in the note lands on: the form is
+  /// filled in, and the next Enter files it. Nothing here needs a mouse.
+  final FocusNode _saveFocus = FocusNode();
   /// Drives the date field's month segment, so a saved form can put the cursor
   /// back where the next receipt starts. `autofocus` cannot: it fires when the
   /// field appears, and the form is cleared in place rather than rebuilt.
@@ -136,6 +207,10 @@ class _EntryScreenState extends State<EntryScreen> {
   List<String> _places = const [];
   List<String> _recent = const [];
   Map<int, int> _categoryRates = const {};
+
+  /// Receipts per category: (at this store, anywhere). The pickers put the
+  /// likely ones first.
+  Map<int, (int, int)> _usage = const {};
   String? _locationName;
 
   /// The location this form filled in last, to tell it from a user's choice.
@@ -166,9 +241,14 @@ class _EntryScreenState extends State<EntryScreen> {
     _note.dispose();
     _merchantFocus.dispose();
     _noteFocus.dispose();
+    _saveFocus.dispose();
     _dateFocus.dispose();
-    for (final row in _rows) {
-      row.dispose();
+    _subtotal.dispose();
+    _subtotalFocus.dispose();
+    _main.dispose();
+    _mainFocus.dispose();
+    for (final group in _groups) {
+      group.dispose();
     }
     super.dispose();
   }
@@ -220,6 +300,10 @@ class _EntryScreenState extends State<EntryScreen> {
         _categoryRates = {
           for (final rate in context.categoryRates) rate.categoryId: rate.ratePpm,
         };
+        _usage = {
+          for (final u in context.categoryUsage)
+            u.categoryId: (u.atMerchant, u.overall),
+        };
         // Filled in only when the user has not chosen one themselves: naming a
         // store must not silently move an expense already placed somewhere.
         if (_place.text.isEmpty || _place.text == _lastDefaultPlace) {
@@ -236,64 +320,51 @@ class _EntryScreenState extends State<EntryScreen> {
     }
   }
 
-  /// The categories nobody else has taken, plus this row's own.
-  ///
-  /// Filing two rows against one category is not a receipt with two lines, it
-  /// is one line entered twice — the splits would be indistinguishable in every
-  /// report. Removing the taken ones says so before the user can do it.
-  List<CategoryDto> _availableTo(_RowState row) {
-    final taken = {
-      for (final other in _rows)
-        if (!identical(other, row) && other.categoryId != null) other.categoryId!,
-    };
-    final available = [
-      for (final category in _categories)
-        if (!taken.contains(category.id)) category,
-    ];
-    // Alphabetical, not the seed's grouping order. The list is filtered by
-    // typing, so its only job unfiltered is to be scannable — and the one order
-    // a reader can predict is the alphabet.
-    available.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-    return available;
+  /// Every category, the likely ones first: most used at this store, then
+  /// most used anywhere, then the alphabet — the one order a reader can
+  /// predict among the never-used.
+  List<CategoryDto> get _ordered {
+    int here(CategoryDto c) => _usage[c.id]?.$1 ?? 0;
+    int anywhere(CategoryDto c) => _usage[c.id]?.$2 ?? 0;
+    return [..._categories]..sort((a, b) {
+        final byStore = here(b).compareTo(here(a));
+        if (byStore != 0) return byStore;
+        final overall = anywhere(b).compareTo(anywhere(a));
+        if (overall != 0) return overall;
+        return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      });
   }
+
+  /// Whether the main category is one a receipt is never split from: a fill-up
+  /// is fuel and nothing else, a car payment is the payment and tithing is
+  /// the tithing, so none of them has other categories to ask about.
+  ///
+  /// By name, because there is no setting for it yet — a per-category
+  /// "never split" would need its own column, and these are the categories
+  /// the household has said it about.
+  bool get _mainTakesAll =>
+      _neverSplit.contains(_mainCategory?.name.trim().toLowerCase());
+
+  /// The receipt as the lines describe it.
+  ReceiptPlan get _plan => planReceipt(
+        subtotal: amountValue(_subtotal.text),
+        main: _mainCategory,
+        // Hidden, and so not filed: anything typed there before Gas was
+        // chosen comes back if the main category changes again.
+        groups: _mainTakesAll
+            ? const []
+            : [for (final group in _groups) group.typed],
+        taxIncluded: _fromBank,
+      );
 
   /// The draft as the core wants it.
   SubtotalDraft _draft([List<DraftRow>? overrides]) {
-    final rows = <DraftRow>[];
-    if (overrides == null) {
-      for (final row in _rows) {
-        // What the field comes to, which may be several figures added by the
-        // core — three items rung up under one category are one subtotal.
-        final cents = amountValue(row.amount.text);
-        // A row still being typed is left out rather than sent as zero: a
-        // $0.00 line would claim the user meant to file nothing under that
-        // category.
-        if (cents != null) {
-          rows.add(
-            DraftRow(
-              categoryId: row.categoryId,
-              subtotal: cents,
-              // Zero, not null. Null means "work it out from the rate"; zero
-              // says the tax is known to be nothing to add, which is what a
-              // statement figure asserts — the tax is real but already inside
-              // the number, so `subtotal + 0 = total` records the amount the
-              // bank actually took. It also keeps `taxIsEstimated` false,
-              // because nothing here was estimated.
-              tax: _fromBank ? zero : null,
-            ),
-          );
-        }
-      }
-    } else {
-      rows.addAll(overrides);
-    }
-
     final place = _place.text.trim();
     return SubtotalDraft(
       txnDate: _date,
       merchant: _merchant.text.trim().isEmpty ? null : _merchant.text.trim(),
       location: place.isEmpty ? _locationName : place,
-      rows: rows,
+      rows: overrides ?? _plan.rows,
       notes: _note.text.trim().isEmpty ? null : _note.text.trim(),
     );
   }
@@ -304,6 +375,18 @@ class _EntryScreenState extends State<EntryScreen> {
   }
 
   Future<void> _refreshPreview() async {
+    // A receipt the form cannot file — prices with no category, or more taken
+    // than the subtotal holds — is said now, while it is being typed.
+    final plan = _plan;
+    if (plan.problem != null) {
+      if (mounted) {
+        setState(() {
+          _preview = null;
+          _problem = plan.problem;
+        });
+      }
+      return;
+    }
     final draft = _draft();
     if (draft.rows.isEmpty) {
       if (mounted) {
@@ -330,14 +413,97 @@ class _EntryScreenState extends State<EntryScreen> {
     }
   }
 
-  void _addRow() {
-    setState(() => _rows.add(_RowState()));
+  /// Focus [node] once the frame that builds it is done.
+  void _focusSoon(FocusNode Function() node) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) node().requestFocus();
+    });
+  }
+
+  /// Enter on a category: on to its item count. Enter with none chosen means
+  /// there are no more categories: on to the note.
+  void _categoryDone(int index) {
+    final group = _groups[index];
+    (group.chosen == null ? _noteFocus : group.countFocus).requestFocus();
+  }
+
+  /// The count changed: the group gets that many boxes.
+  void _countChanged(int index) {
+    final group = _groups[index];
+    setState(() => group.resize(int.tryParse(group.count.text) ?? 0));
     _schedulePreview();
   }
 
-  void _removeRow(int index) {
-    setState(() => _rows.removeAt(index).dispose());
+  void _countDone(int index) {
+    final group = _groups[index];
+    if (group.prices.isNotEmpty) group.prices.first.focus.requestFocus();
+  }
+
+  /// Enter on an item: the next item, and after the last, the next
+  /// category — a new one, when this was the last category.
+  void _priceDone(int index, int item) {
+    final group = _groups[index];
+    if (item + 1 < group.prices.length) {
+      group.prices[item + 1].focus.requestFocus();
+      return;
+    }
+    if (index + 1 < _groups.length) {
+      _groups[index + 1].categoryFocus.requestFocus();
+      return;
+    }
+    setState(() => _groups.add(_Group()));
+    _focusSoon(() => _groups[index + 1].categoryFocus);
+  }
+
+  /// Shift+Enter in an item: the receipt is done, straight to the note —
+  /// past any boxes left empty and without opening another category.
+  KeyEventResult _itemKey(KeyEvent event) {
+    if (event is! KeyDownEvent ||
+        !HardwareKeyboard.instance.isShiftPressed ||
+        (event.logicalKey != LogicalKeyboardKey.enter &&
+            event.logicalKey != LogicalKeyboardKey.numpadEnter)) {
+      return KeyEventResult.ignored;
+    }
+    _noteFocus.requestFocus();
+    return KeyEventResult.handled;
+  }
+
+  /// One more box than counted: the count was a line short.
+  void _addItem(int index) {
+    final group = _groups[index];
+    setState(() {
+      group.resize(group.prices.length + 1);
+      group.count.text = '${group.prices.length}';
+    });
+    _focusSoon(() => group.prices.last.focus);
+  }
+
+  void _removeGroup(int index) {
+    setState(() {
+      if (_groups.length == 1) {
+        _groups.single.dispose();
+        _groups[0] = _Group();
+      } else {
+        _groups.removeAt(index).dispose();
+      }
+    });
     _schedulePreview();
+  }
+
+  /// Backspace in the empty name of a blank category takes it away and
+  /// goes back to the one above, so one Enter too many is undone by one key.
+  KeyEventResult _categoryKey(int index, KeyEvent event) {
+    if (event is! KeyDownEvent ||
+        event.logicalKey != LogicalKeyboardKey.backspace ||
+        index == 0 ||
+        !_groups[index].isBlank) {
+      return KeyEventResult.ignored;
+    }
+    final above = _groups[index - 1];
+    _removeGroup(index);
+    (above.prices.isNotEmpty ? above.prices.last.focus : above.countFocus)
+        .requestFocus();
+    return KeyEventResult.handled;
   }
 
   Future<void> _save() async {
@@ -385,12 +551,15 @@ class _EntryScreenState extends State<EntryScreen> {
         _place.clear();
         _note.clear();
         _date = today();
-        for (final row in _rows) {
-          row.dispose();
+        _subtotal.clear();
+        _main.clear();
+        _mainCategory = null;
+        for (final group in _groups) {
+          group.dispose();
         }
-        _rows
+        _groups
           ..clear()
-          ..add(_RowState());
+          ..add(_Group());
         _preview = null;
         _problem = null;
       });
@@ -410,6 +579,320 @@ class _EntryScreenState extends State<EntryScreen> {
     } finally {
       if (mounted) setState(() => _saving = false);
     }
+  }
+
+  /// The receipt's figures: its subtotal, the main category, the lines that
+  /// are not it, and what everything comes to.
+  List<Widget> _receipt(ThemeData theme) {
+    final plan = _plan;
+    final ordered = _ordered;
+    final muted = theme.textTheme.bodySmall
+        ?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    final bool hasSubtotal = amountValue(_subtotal.text) != null;
+
+    // Not a category already on this receipt: one receipt files each
+    // category once, and a picker offering it again invites filing it twice.
+    final mainOptions = [
+      for (final c in ordered)
+        if (!_groups.any((g) => g.chosen?.id == c.id)) c.name,
+    ];
+    final int? mainRate =
+        _fromBank ? null : _categoryRates[_mainCategory?.id];
+
+    return [
+      _Field(
+        label: _fromBank ? 'Charge amount' : 'Receipt subtotal',
+        // On the right, where every amount on the form lines up, as the
+        // prices do down the side of a receipt: the edge the item boxes end
+        // at, short of the column their remove buttons sit in.
+        child: Padding(
+          padding: const EdgeInsets.only(right: _amountEdge),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              SizedBox(
+                width: 200,
+                child: CentsField(
+                  key: const ValueKey('entry-subtotal'),
+                  controller: _subtotal,
+                  focusNode: _subtotalFocus,
+                  onChanged: (_) {
+                    setState(() {});
+                    _schedulePreview();
+                  },
+                  onSubmitted: (_) => _mainFocus.requestFocus(),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(top: 4, right: 4),
+                child: Text(
+                  _fromBank ? 'Optional.' : 'Optional, before tax.',
+                  style: muted,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      _Field(
+        label: 'Main category',
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Combobox(
+              key: const ValueKey('entry-main'),
+              controller: _main,
+              focusNode: _mainFocus,
+              options: mainOptions,
+              hint: 'Select a category',
+              emptyLabel: 'No categories yet.',
+              // Pick one, never invent one: categories are made on the Budget
+              // screen, where the group they belong to is part of the question.
+              strict: true,
+              noMatchLabel:
+                  'No category called “{typed}”. Add it on the Budget screen.',
+              onSubmitted: () => (_mainTakesAll
+                      ? _noteFocus
+                      : _groups.first.categoryFocus)
+                  .requestFocus(),
+              onCommit: (name) {
+                final match = _categories
+                    .where((c) => c.name.toLowerCase() == name.toLowerCase())
+                    .firstOrNull;
+                setState(() => _mainCategory = match);
+                _schedulePreview();
+              },
+            ),
+            if (_fromBank && _mainCategory != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 4, left: 4),
+                child: Text('tax included', style: muted),
+              )
+            else if (mainRate != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 4, left: 4),
+                child: Text(categoryRateLabel(mainRate), style: muted),
+              ),
+          ],
+        ),
+      ),
+      if (!_mainTakesAll)
+        _Field(
+          label: 'Other categories',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (int i = 0; i < _groups.length; i++)
+                _groupBlock(i, plan.problems[i], ordered, theme),
+              Padding(
+                padding: const EdgeInsets.only(top: 4, left: 4),
+                child: Text(
+                  // How the other categories apply, which is the one thing about
+                  // them that is not on the screen already.
+                  hasSubtotal || _mainCategory != null
+                      ? 'Each item here is taken out of the subtotal, and '
+                          '${_mainCategory?.name ?? 'the main category'} gets '
+                          'what is left. A rebate is an item of its own, typed '
+                          'with a minus.'
+                      : 'Each item here is taken out of the subtotal, and the '
+                          'main category gets what is left. A rebate is an item '
+                          'of its own, typed with a minus.',
+                  style: muted,
+                ),
+              ),
+            ],
+          ),
+        ),
+      if (_preview case final preview?)
+        _Field(
+          label: 'Totals',
+          child: Padding(
+            padding: const EdgeInsets.only(right: _amountEdge),
+            child: _Totals(preview: preview),
+          ),
+        ),
+    ];
+  }
+
+  Widget _groupBlock(
+    int index,
+    String? problem,
+    List<CategoryDto> ordered,
+    ThemeData theme,
+  ) {
+    final group = _groups[index];
+    final typed = [for (final p in group.prices) ?amountValue(p.text.text)];
+
+    // The same list as the main category's, less the main category and those
+    // other rows have taken: each category once per receipt.
+    final options = [
+      for (final c in ordered)
+        if (c.id != _mainCategory?.id &&
+            !_groups.any((g) => !identical(g, group) && g.chosen?.id == c.id))
+          c.name,
+    ];
+
+    final Widget picker = Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (_, event) => _categoryKey(index, event),
+      child: Combobox(
+        key: ValueKey('entry-group-$index'),
+        controller: group.category,
+        focusNode: group.categoryFocus,
+        options: options,
+        hint: 'Select a category',
+        emptyLabel: 'No categories yet.',
+        strict: true,
+        noMatchLabel:
+            'No category called “{typed}”. Add it on the Budget screen.',
+        onSubmitted: () => _categoryDone(index),
+        onCommit: (name) {
+          final match = _categories
+              .where((c) => c.name.toLowerCase() == name.toLowerCase())
+              .firstOrNull;
+          setState(() => group.chosen = match);
+          _schedulePreview();
+        },
+      ),
+    );
+
+    final Widget count = SizedBox(
+      width: 76,
+      child: TextField(
+        key: ValueKey('entry-count-$index'),
+        controller: group.count,
+        focusNode: group.countFocus,
+        onChanged: (_) => _countChanged(index),
+        onSubmitted: (_) => _countDone(index),
+        textAlign: TextAlign.right,
+        keyboardType: TextInputType.number,
+        // Enough for any receipt; a slip to 900 would be 900 boxes.
+        inputFormatters: [
+          FilteringTextInputFormatter.digitsOnly,
+          LengthLimitingTextInputFormatter(2),
+        ],
+        decoration: const InputDecoration(
+          labelText: 'Items',
+          isDense: true,
+          border: OutlineInputBorder(),
+        ),
+      ),
+    );
+
+    // One box under another, the way the prices run down a receipt, in the
+    // column on the right where every amount on the form lines up. The first
+    // sits level with the count that made them.
+    final Widget items = SizedBox(
+      width: 128,
+      child: Column(
+        children: [
+          for (int j = 0; j < group.prices.length; j++)
+            Padding(
+              padding: EdgeInsets.only(top: j == 0 ? 0 : 8),
+              child: Focus(
+                canRequestFocus: false,
+                skipTraversal: true,
+                onKeyEvent: (_, event) => _itemKey(event),
+                child: CentsField(
+                  key: ValueKey('entry-price-$index-$j'),
+                  controller: group.prices[j].text,
+                  focusNode: group.prices[j].focus,
+                  label: 'Item ${j + 1}',
+                  onChanged: (_) {
+                    setState(() {});
+                    _schedulePreview();
+                  },
+                  onSubmitted: (_) => _priceDone(index, j),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+
+    final Widget remove = SizedBox(
+      width: _amountEdge,
+      child: _groups.length == 1 && group.isBlank
+          ? null
+          : IconButton(
+              onPressed: () => _removeGroup(index),
+              icon: const Icon(Icons.close),
+              iconSize: 20,
+              tooltip: 'Remove this category',
+            ),
+    );
+
+    return Padding(
+      // Keyed by the group's own identity, so removing one never rebuilds the
+      // field another is being typed into: the caret would go with it.
+      key: ObjectKey(group),
+      padding: const EdgeInsets.only(bottom: 12),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // The items beside the category while there is room for them; on
+          // the narrowest phones, under it, still on the right.
+          final bool roomy = constraints.maxWidth >= 420;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: picker),
+                  const SizedBox(width: 8),
+                  count,
+                  if (roomy && group.prices.isNotEmpty) ...[
+                    const SizedBox(width: 12),
+                    items,
+                  ] else if (roomy)
+                    const SizedBox(width: 140),
+                  remove,
+                ],
+              ),
+              if (!roomy && group.prices.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8, right: _amountEdge),
+                  child: Align(alignment: Alignment.centerRight, child: items),
+                ),
+              if (problem != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4, left: 4),
+                  child: Text(
+                    problem,
+                    style: theme.textTheme.bodySmall
+                        ?.copyWith(color: theme.colorScheme.error),
+                  ),
+                ),
+              // What the items come to before tax — the core's sum, once
+              // there is more than one figure to add — beside the button for
+              // one more, under the boxes.
+              if (group.prices.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(right: _amountEdge),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      if (typed.length > 1)
+                        Text(
+                          '= ${formatMoney(addUp(typed))} before tax',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant),
+                        ),
+                      const SizedBox(width: 8),
+                      TextButton.icon(
+                        onPressed: () => _addItem(index),
+                        icon: const Icon(Icons.add, size: 18),
+                        label: const Text('Add item'),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
   }
 
   @override
@@ -484,9 +967,12 @@ class _EntryScreenState extends State<EntryScreen> {
                 controller: _merchant,
                 focusNode: _merchantFocus,
                 options: _stores,
+                // A partial name settles on the store it matches rather than
+                // making a new one: the way stores get typed by mistake.
+                pickFirstMatch: true,
                 hint: 'Select a store',
                 emptyLabel: 'No stores yet.',
-                onSubmitted: () => _rows.first.categoryFocus.requestFocus(),
+                onSubmitted: _subtotalFocus.requestFocus,
                 onCommit: (name) async {
                   await _loadContext(name.isEmpty ? null : name);
                   _schedulePreview();
@@ -515,52 +1001,7 @@ class _EntryScreenState extends State<EntryScreen> {
             ],
           ),
         ),
-        _Field(
-          label: 'Categories',
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (int i = 0; i < _rows.length; i++)
-                _CategoryRow(
-                  // Keyed by the row's own identity, so adding or removing one
-                  // never rebuilds the field another row is being typed into:
-                  // the caret would go with it.
-                  key: ObjectKey(_rows[i]),
-                  row: _rows[i],
-                  options: _availableTo(_rows[i]),
-                  // No rate is applied to a statement figure, so naming one
-                  // beside the category would promise arithmetic that is not
-                  // going to happen.
-                  ratePpm:
-                      _fromBank ? null : _categoryRates[_rows[i].categoryId],
-                  taxIncluded: _fromBank,
-                  onCategory: (id) {
-                    setState(() => _rows[i].categoryId = id);
-                    _schedulePreview();
-                  },
-                  onAmount: _schedulePreview,
-                  // Enter through a row: category to its amount, then on to the
-                  // next row's category, or to the note when this was the last.
-                  onCategoryDone: _rows[i].amountFocus.requestFocus,
-                  onAmountDone: () => i + 1 < _rows.length
-                      ? _rows[i + 1].categoryFocus.requestFocus()
-                      : _noteFocus.requestFocus(),
-                  onRemove: _rows.length > 1 ? () => _removeRow(i) : null,
-                ),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: FilledButton.tonalIcon(
-                    onPressed: _addRow,
-                    icon: const Icon(Icons.add),
-                    label: const Text('Add category'),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
+        ..._receipt(theme),
         _Field(
           label: 'Location',
           child: Combobox(
@@ -601,6 +1042,12 @@ class _EntryScreenState extends State<EntryScreen> {
           child: TextField(
             controller: _note,
             focusNode: _noteFocus,
+            // On to the button rather than straight to saving: Enter here
+            // ends the note, and filing the expense is worth a second,
+            // deliberate press. A button that cannot be pressed cannot take
+            // the focus either, so a blocked expense keeps the cursor here,
+            // beside the message saying why.
+            onSubmitted: (_) => _saveFocus.requestFocus(),
             decoration: const InputDecoration(
               hintText: 'optional',
               border: OutlineInputBorder(),
@@ -612,6 +1059,16 @@ class _EntryScreenState extends State<EntryScreen> {
         Row(
           children: [
             FilledButton(
+              focusNode: _saveFocus,
+              // A ring that cannot be missed when the keyboard is on it, since
+              // the next Enter or Space is going to save.
+              style: ButtonStyle(
+                side: WidgetStateProperty.resolveWith(
+                  (states) => states.contains(WidgetState.focused)
+                      ? BorderSide(width: 3, color: theme.colorScheme.onSurface)
+                      : null,
+                ),
+              ),
               onPressed: _saving || blocked ? null : () => unawaited(_save()),
               child: const Text('Save expense'),
             ),
@@ -662,117 +1119,57 @@ class _Field extends StatelessWidget {
   }
 }
 
-class _CategoryRow extends StatelessWidget {
-  const _CategoryRow({
-    super.key,
-    required this.row,
-    required this.options,
-    required this.ratePpm,
-    required this.taxIncluded,
-    required this.onCategory,
-    required this.onAmount,
-    required this.onCategoryDone,
-    required this.onAmountDone,
-    required this.onRemove,
-  });
+/// What the receipt comes to, per category and in all — the core's preview,
+/// rendered as it stands, so the figures are the ones a save would write.
+class _Totals extends StatelessWidget {
+  const _Totals({required this.preview});
 
-  final _RowState row;
-  final List<CategoryDto> options;
-  final int? ratePpm;
-
-  /// The amount already contains its tax, so nothing is added to it.
-  final bool taxIncluded;
-  final void Function(int? id) onCategory;
-  final VoidCallback onAmount;
-  final VoidCallback onCategoryDone;
-  final VoidCallback onAmountDone;
-  final VoidCallback? onRemove;
+  final Preview preview;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final muted = theme.textTheme.bodySmall
+        ?.copyWith(color: theme.colorScheme.onSurfaceVariant);
 
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Combobox(
-                  controller: row.category,
-                  focusNode: row.categoryFocus,
-                  options: [for (final c in options) c.name],
-                  hint: 'Select a category',
-                  emptyLabel: 'No categories yet.',
-                  // Pick one, never invent one. The chart of accounts is what
-                  // every report groups by, so a name typed against a receipt
-                  // in a hurry would become a permanent heading of its own —
-                  // and the field used to offer exactly that ("Press Enter to
-                  // add …") while `onCommit` quietly matched nothing and left
-                  // the row with no category at all. Categories are made on
-                  // the Budget screen, deliberately, where the group they
-                  // belong to is part of the question.
-                  strict: true,
-                  noMatchLabel:
-                      'No category called “{typed}”. Add it on the Budget screen.',
-                  onSubmitted: onCategoryDone,
-                  onCommit: (name) {
-                    final match = options
-                        .where((c) => c.name.toLowerCase() == name.toLowerCase())
-                        .firstOrNull;
-                    onCategory(match?.id);
-                  },
-                ),
-                // The rate belongs beside the category that determines it, and
-                // shows as soon as one is picked: "what will this be taxed at"
-                // is a question about the category alone.
-                if (taxIncluded)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4, left: 4),
-                    child: Text(
-                      'tax included',
-                      style: theme.textTheme.bodySmall
-                          ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-                    ),
-                  )
-                else if (ratePpm != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4, left: 4),
-                    child: Text(
-                      categoryRateLabel(ratePpm!),
-                      style: theme.textTheme.bodySmall
-                          ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-                    ),
+    Widget line(String name, Cents subtotal, Cents tax, Cents amount,
+        {bool grand = false}) {
+      final style = grand
+          ? theme.textTheme.titleMedium
+          : theme.textTheme.bodyLarge;
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(name, style: style),
+                  Text(
+                    '${formatMoney(subtotal)} + ${formatMoney(tax)} tax',
+                    style: muted,
                   ),
-              ],
+                ],
+              ),
             ),
-          ),
-          const SizedBox(width: 8),
-          SizedBox(
-            width: 140,
-            child: CentsField(
-              controller: row.amount,
-              focusNode: row.amountFocus,
-              onChanged: (_) => onAmount(),
-              onSubmitted: (_) => onAmountDone(),
-            ),
-          ),
-          SizedBox(
-            width: 48,
-            child: onRemove == null
-                ? null
-                : IconButton(
-                    onPressed: onRemove,
-                    icon: const Icon(Icons.close),
-                    iconSize: 20,
-                    tooltip: 'Remove this category',
-                  ),
-          ),
-        ],
-      ),
+            Text(formatMoney(amount), style: style),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final row in preview.rows)
+          line(row.categoryName ?? 'Uncategorized', row.subtotal, row.tax,
+              row.amount),
+        const Divider(),
+        line('Total', preview.subtotal, preview.tax, preview.total,
+            grand: true),
+      ],
     );
   }
 }

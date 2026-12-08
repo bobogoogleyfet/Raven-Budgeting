@@ -3,8 +3,9 @@ cmake_minimum_required(VERSION 3.13)
 project(runner LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
-# the on-disk name of your application.
-set(BINARY_NAME "app")
+# the on-disk name of your application. It is also the command the .deb puts
+# on $PATH (scripts/build-deb.sh), so it has to say what it is.
+set(BINARY_NAME "raven-budgeting")
 # The unique GTK application identifier for this application. See:
 # https://wiki.gnome.org/HowDoI/ChooseApplicationID
 set(APPLICATION_ID "com.tannerhathaway.app")
@@ -17,14 +18,14 @@ set(APPLICATION_NAME "Raven Budgeting")
 # is. (The data is kept apart in Rust — see `database_path` in
 # rust/src/api/db.rs.)
 #
-# Keyed on the same --dart-define=PACC_DEMO=true the Dart side reads, so no
+# Keyed on the same --dart-define=RAVEN_DEMO=true the Dart side reads, so no
 # build can be a demo to Dart and the real app to the desktop. CMake never sees
 # a --dart-define: the flutter tool writes them into generated_config.cmake
 # before every configure, as a DART_DEFINES entry holding a comma-separated
 # list with each KEY=VALUE base64-encoded on its own. CMake has no base64, so
-# this looks for the encoding of `PACC_DEMO=true` itself — exact, because each
+# this looks for the encoding of `RAVEN_DEMO=true` itself — exact, because each
 # define is encoded on its own rather than the list as a whole.
-set(PACC_DEMO_ENCODED "UEFDQ19ERU1PPXRydWU=")  # base64 of PACC_DEMO=true
+set(RAVEN_DEMO_ENCODED "UkFWRU5fREVNTz10cnVl")  # base64 of RAVEN_DEMO=true
 set(FLUTTER_GENERATED_CONFIG
   "${CMAKE_CURRENT_SOURCE_DIR}/flutter/ephemeral/generated_config.cmake")
 set(DART_DEFINES "")
@@ -39,8 +40,11 @@ if(EXISTS "${FLUTTER_GENERATED_CONFIG}")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${FLUTTER_GENERATED_CONFIG}")
 endif()
-list(FIND DART_DEFINES "${PACC_DEMO_ENCODED}" PACC_DEMO_INDEX)
-if(NOT PACC_DEMO_INDEX EQUAL -1)
+list(FIND DART_DEFINES "${RAVEN_DEMO_ENCODED}" RAVEN_DEMO_INDEX)
+# A debug build is always the demo, as lib/main.dart has it (`isDemo`). No
+# build type at all is a debug build: that is the default set further down.
+if(NOT RAVEN_DEMO_INDEX EQUAL -1 OR NOT CMAKE_BUILD_TYPE
+   OR CMAKE_BUILD_TYPE STREQUAL "Debug")
   set(APPLICATION_ID "${APPLICATION_ID}.demo")
   set(APPLICATION_NAME "Raven Demo")
 endif()

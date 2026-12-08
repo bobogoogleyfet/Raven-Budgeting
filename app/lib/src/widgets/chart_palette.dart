@@ -27,9 +27,11 @@ import 'package:flutter/material.dart';
 ///
 /// The reference palette's eighth slot is a red, and red is reserved: it means
 /// over budget. A status colour that also meant "category eight" would make
-/// the one thing the ring must not get wrong ambiguous. Categories past the
-/// seventh fold into one grey arc rather than taking a generated hue — a
-/// generated eighth is indistinguishable from an existing one under CVD.
+/// the one thing the ring must not get wrong ambiguous. Categories within
+/// budget past the seventh fold into one grey arc rather than taking a
+/// generated hue — a generated eighth is indistinguishable from an existing
+/// one under CVD. One that is over is never folded: it is drawn red, so it
+/// needs no hue of its own.
 class ChartPalette {
   const ChartPalette._();
 
@@ -53,13 +55,13 @@ class ChartPalette {
     Color(0xFF9085E9),
   ];
 
-  /// How many categories get a hue of their own before the tail folds.
+  /// How many categories within budget get a hue before the rest fold.
   static const int slots = 7;
 
   static List<Color> of(BuildContext context) =>
       Theme.of(context).brightness == Brightness.dark ? _dark : _light;
 
-  /// The colour for the folded tail, and for a segment with no hue left.
+  /// The colour for the folded arc.
   static Color other(BuildContext context) =>
       Theme.of(context).colorScheme.onSurfaceVariant;
 }

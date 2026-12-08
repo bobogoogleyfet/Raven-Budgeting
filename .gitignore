@@ -21,7 +21,7 @@
 # nothing personal. It is `include_str!`d, so leaving it ignored does not fail
 # quietly — it fails the *build*, and only for someone whose checkout is clean.
 # The author's working copy still has the file on disk and compiles fine.
-!/crates/accounting-core/src/rates/*.csv
+!/crates/raven-core/src/rates/*.csv
 
 # Editor / OS
 .DS_Store
@@ -33,3 +33,17 @@
 # as a submodule gitlink — which clones as an empty directory and makes
 # `git submodule status` fail on a mapping that was never intended to exist.
 /.claude/worktrees/
+
+# The sync relay. Dependencies and Wrangler's local state, and anything that
+# could hold a Cloudflare credential or secret: the repository is public, and
+# deploys use `wrangler login`'s credentials from the home directory instead.
+/relay/node_modules/
+/relay/.wrangler/
+.wrangler/
+/relay/.dev.vars
+/relay/.dev.vars.*
+/relay/.env*
+# Unanchored too, in case Wrangler is run from somewhere else, such as the
+# repository root: these hold secrets like the relay key wherever they are.
+.dev.vars*
+.env*

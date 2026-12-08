@@ -17,6 +17,7 @@ BudgetRow budgeted(
   bool groupIsObligation = false,
   int? contributedThisMonth,
   bool isSinkingFund = false,
+  int? funded,
 }) =>
     BudgetRow(
       categoryId: 1,
@@ -24,7 +25,7 @@ BudgetRow budgeted(
       groupName: 'Frequent',
       budgeted: fromCore(budget),
       perMonth: fromCore(budget),
-      funded: fromCore(remaining),
+      funded: fromCore(funded ?? remaining),
       spentCycle: fromCore(spent),
       remaining: fromCore(remaining),
       overspentBy: fromCore(overspentBy),
@@ -99,6 +100,9 @@ Finder legendRow(String name) => find.descendant(
 /// own copy of the Budget screen.
 final List<String> handedOff = [];
 
+/// Budget changes the dialog saved, as `scope:category:cents:month`.
+final List<String> changed = [];
+
 Future<void> pump(
   WidgetTester tester, {
   List<BudgetRow> budget = const [],
@@ -107,6 +111,7 @@ Future<void> pump(
   double width = 1000,
 }) async {
   handedOff.clear();
+  changed.clear();
   tester.view.physicalSize = Size(width, 900);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -121,6 +126,10 @@ Future<void> pump(
           loadBudget: (month) async => budget,
           loadTotals: (month) async => totals,
           loadRecent: (limit) async => recent.take(limit).toList(),
+          setForMonth: (id, amount, month) async =>
+              changed.add('month:$id:${amount.value}:$month'),
+          changeFromMonth: (id, amount, month) async =>
+              changed.add('from:$id:${amount.value}:$month'),
         ),
       ),
     ),
@@ -177,7 +186,8 @@ void main() {
 
     expect(find.text('over'), findsNothing);
     expect(find.text('left'), findsOneWidget);
-    expect(find.textContaining(r'behind $495.37'), findsOneWidget);
+    // Nor "behind": only a bill says that here.
+    expect(find.textContaining('behind'), findsNothing);
   });
 
   testWidgets('a longer cycle says so, so "left" is not misread', (tester) async {
@@ -342,8 +352,6 @@ void main() {
 
   testWidgets('past seven categories the tail folds into one arc',
       (tester) async {
-    // A generated eighth hue is indistinguishable from one already in use, so
-    // the tail becomes one arc rather than taking one.
     await pump(tester, budget: [
       for (int i = 1; i <= 9; i++)
         budgeted('Category $i', budget: i * 1000, spent: 0, remaining: i * 1000),
@@ -355,15 +363,43 @@ void main() {
     expect(ring.segments.last.colour, isNot(ring.segments.first.colour));
     // The folded arc still carries their money, so the ring adds up.
     expect(ring.segments.last.budgeted, 1000 + 2000);
-    // The legend names what the ring draws and hands the rest over. Listing
-    // every budget here would make the overview a worse copy of the Budget
-    // screen, and turn a summary into a page you scroll.
+    // The legend names what the ring draws and hands the rest over.
     expect(find.text('2 more categories'), findsOneWidget);
     expect(find.text('Category 1'), findsNothing);
-    expect(find.text('See all budgets'), findsOneWidget);
     await tester.tap(find.text('See all budgets'));
     await tester.pumpAndSettle();
     expect(handedOff, ['all']);
+  });
+
+  testWidgets('one category over the ceiling keeps its own name', (tester) async {
+    await pump(tester, budget: [
+      for (int i = 1; i <= 8; i++)
+        budgeted('Category $i', budget: i * 1000, spent: 0, remaining: i * 1000),
+    ]);
+
+    final ring = tester.widget<BudgetRing>(find.byType(BudgetRing));
+    expect(ring.segments, hasLength(8));
+    expect(ring.segments.last.label, 'Category 1');
+  });
+
+  testWidgets('a category over budget is never folded, however small',
+      (tester) async {
+    await pump(tester, budget: [
+      for (int i = 2; i <= 10; i++)
+        budgeted('Category $i', budget: i * 1000, spent: 0, remaining: i * 1000),
+      budgeted('Tiny', budget: 500, spent: 900, remaining: -400, overspentBy: 400),
+    ]);
+
+    final ring = tester.widget<BudgetRing>(find.byType(BudgetRing));
+    final tiny = ring.segments.singleWhere((s) => s.label == 'Tiny');
+    expect(tiny.isOver, isTrue);
+    // Seven within budget still get a hue each; the red one takes none.
+    expect(ring.segments.where((s) => !s.isOver && s.label != 'Other'),
+        hasLength(7));
+    expect(ring.segments.last.label, 'Other');
+    expect(ring.segments.last.isOver, isFalse);
+    expect(legendRow('Tiny'), findsOneWidget);
+    expect(find.text('2 more categories'), findsOneWidget);
   });
 
   testWidgets('an over-budget segment is red whatever hue it was given',
@@ -385,19 +421,6 @@ void main() {
     expect(household.isOver, isTrue);
   });
 
-  testWidgets('one category over the ceiling keeps its own name', (tester) async {
-    // One left over is not a group, and calling it "Other" would hide a name
-    // the legend is showing three lines below.
-    await pump(tester, budget: [
-      for (int i = 1; i <= 8; i++)
-        budgeted('Category $i', budget: i * 1000, spent: 0, remaining: i * 1000),
-    ]);
-
-    final ring = tester.widget<BudgetRing>(find.byType(BudgetRing));
-    expect(ring.segments, hasLength(8));
-    expect(ring.segments.last.label, 'Category 1');
-  });
-
   testWidgets('spending with no budget shows as a red slice, not as nothing',
       (tester) async {
     // The one kind of spending nobody planned for used to be the one kind the
@@ -409,7 +432,7 @@ void main() {
     ]);
 
     final ring = tester.widget<BudgetRing>(find.byType(BudgetRing));
-    final slice = ring.segments.singleWhere((s) => s.label == 'Unbudgeted');
+    final slice = ring.segments.singleWhere((s) => s.label == 'Travel');
     expect(slice.spent, 8000);
     // Entirely over: there was no budget for any of it.
     expect(slice.isOver, isTrue);
@@ -425,6 +448,238 @@ void main() {
     ]);
 
     final ring = tester.widget<BudgetRing>(find.byType(BudgetRing));
-    expect(ring.segments.where((s) => s.label == 'Unbudgeted'), isEmpty);
+    expect(ring.segments.where((s) => s.label == 'Travel'), isEmpty);
+  });
+
+  testWidgets('each unbudgeted category spent on gets its own arc',
+      (tester) async {
+    await pump(tester, budget: [
+      budgeted('Groceries', budget: 40000, spent: 10000, remaining: 30000),
+      unbudgetedSpent('Travel', 8000),
+      unbudgetedSpent('Gifts', 2500),
+    ]);
+
+    final ring = tester.widget<BudgetRing>(find.byType(BudgetRing));
+    expect(ring.segments.map((s) => s.label), ['Groceries', 'Travel', 'Gifts']);
+    expect(legendRow('Gifts'), findsOneWidget);
+
+    await tester.tap(legendRow('Gifts'));
+    await tester.pumpAndSettle();
+    expect(find.text('with no budget'), findsOneWidget);
+  });
+
+  testWidgets('the arrows step the month, and the ring follows', (tester) async {
+    final asked = <String>[];
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: HomeScreen(
+            month: '2026-08',
+            loadBudget: (month) async {
+              asked.add(month);
+              return [
+                budgeted(month == '2026-07' ? 'July thing' : 'August thing',
+                    budget: 1000, spent: 0, remaining: 1000),
+              ];
+            },
+            loadTotals: (month) async =>
+                const MonthTotals(budgeted: zero, spent: zero),
+            loadRecent: (limit) async => const [],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('August 2026'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Previous month'));
+    await tester.pumpAndSettle();
+    expect(find.text('July 2026'), findsOneWidget);
+    expect(legendRow('July thing'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Next month'));
+    await tester.pumpAndSettle();
+    expect(asked, ['2026-08', '2026-07', '2026-08']);
+  });
+
+  group('a bill', () {
+    testWidgets('says what is still to pay, as behind, not left',
+        (tester) async {
+      await pump(tester, budget: [
+        budgeted('Rent',
+            budget: 150000,
+            spent: 0,
+            remaining: 150000,
+            groupIsObligation: true,
+            funding: 'behind',
+            fundingBy: 150000),
+      ]);
+
+      expect(find.text(r'$1,500.00'), findsWidgets);
+      expect(find.text('behind'), findsOneWidget);
+      expect(find.text('left'), findsNothing);
+    });
+
+    testWidgets('says paid once nothing is owed', (tester) async {
+      await pump(tester, budget: [
+        budgeted('Car Payment',
+            budget: 45000,
+            spent: 45000,
+            remaining: 0,
+            groupIsObligation: true),
+      ]);
+
+      expect(find.text('paid'), findsOneWidget);
+      expect(find.text('left'), findsNothing);
+      expect(find.text('behind'), findsNothing);
+    });
+  });
+
+  group('a category that went over', () {
+    BudgetRow gifts() => budgeted('Gifts',
+        budget: 4000, spent: 9000, remaining: -5000, overspentBy: 5000);
+
+    Future<void> openDialog(WidgetTester tester) async {
+      await tester.tap(legendRow('Gifts'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('opens a dialog with its budget and how far over it went',
+        (tester) async {
+      await pump(tester, budget: [gifts()]);
+      await openDialog(tester);
+
+      expect(find.text('Gifts went over'), findsOneWidget);
+      final dialog = find.byType(AlertDialog);
+      expect(find.descendant(of: dialog, matching: find.text(r'$40.00')),
+          findsOneWidget);
+      expect(find.descendant(of: dialog, matching: find.text(r'$50.00')),
+          findsOneWidget);
+      expect(find.text('Just August 2026'), findsOneWidget);
+      expect(find.text('August 2026 and future months'), findsOneWidget);
+    });
+
+    testWidgets('saves for just this month, after asking', (tester) async {
+      await pump(tester, budget: [gifts()]);
+      await openDialog(tester);
+
+      await tester.enterText(
+          find.byKey(const ValueKey('adjust-amount')), '15000');
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Are you sure?'), findsOneWidget);
+      expect(find.textContaining(r'$150.00 for August 2026 only'), findsOneWidget);
+      expect(changed, isEmpty, reason: 'nothing saved before the yes');
+
+      await tester.tap(find.text('Yes, change it'));
+      await tester.pumpAndSettle();
+      expect(changed, ['month:1:15000:2026-08']);
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+
+    testWidgets('or for this month and the ones after', (tester) async {
+      await pump(tester, budget: [gifts()]);
+      await openDialog(tester);
+
+      await tester.enterText(
+          find.byKey(const ValueKey('adjust-amount')), '6000');
+      await tester.tap(find.text('August 2026 and future months'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(r'$60.00 from August 2026 on'), findsOneWidget);
+
+      await tester.tap(find.text('Yes, change it'));
+      await tester.pumpAndSettle();
+      expect(changed, ['from:1:6000:2026-08']);
+    });
+
+    testWidgets('a no to "are you sure" saves nothing and keeps the dialog',
+        (tester) async {
+      await pump(tester, budget: [gifts()]);
+      await openDialog(tester);
+
+      await tester.enterText(
+          find.byKey(const ValueKey('adjust-amount')), '15000');
+      await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel').last);
+      await tester.pumpAndSettle();
+
+      expect(changed, isEmpty);
+      expect(find.text('Gifts went over'), findsOneWidget);
+    });
+
+    testWidgets('a category within budget opens nothing', (tester) async {
+      await pump(tester, budget: [
+        budgeted('Groceries', budget: 60000, spent: 1000, remaining: 59000),
+      ]);
+      await tester.tap(legendRow('Groceries'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+  });
+
+  group('a yearly bill, paid a month at a time', () {
+    BudgetRow insurance({required int funded, String funding = 'on track', int by = 0}) =>
+        budgeted('Car Insurance',
+            budget: 120000,
+            spent: funded,
+            remaining: 120000 - funded,
+            funded: funded,
+            monthsRemaining: 5,
+            groupIsObligation: true,
+            funding: funding,
+            fundingBy: by);
+
+    testWidgets('says how much of the year is put aside, out of the whole',
+        (tester) async {
+      await pump(tester, budget: [insurance(funded: 80000)]);
+
+      expect(find.text(r'$800.00'), findsOneWidget);
+      expect(find.text(r'/ $1,200.00'), findsOneWidget);
+      expect(find.text('funded'), findsOneWidget);
+      expect(find.textContaining('behind'), findsNothing);
+      expect(find.text('left'), findsNothing);
+    });
+
+    testWidgets('and when a month was missed, how far behind it is',
+        (tester) async {
+      await pump(tester, budget: [
+        insurance(funded: 50000, funding: 'behind', by: 30000),
+      ]);
+
+      expect(find.text(r'$500.00'), findsOneWidget);
+      expect(find.text(r'$300.00 behind'), findsOneWidget);
+    });
+
+    testWidgets('it says so on a phone too', (tester) async {
+      await pump(tester, width: 400, budget: [
+        insurance(funded: 50000, funding: 'behind', by: 30000),
+      ]);
+      expect(find.text(r'$300.00 behind'), findsOneWidget);
+    });
+  });
+
+  testWidgets('only a bill ever says behind', (tester) async {
+    // A sinking fund short of its schedule, in a group that is not owed.
+    await pump(tester, budget: [
+      budgeted('Travel',
+          budget: 120000,
+          spent: 0,
+          remaining: 120000,
+          monthsRemaining: 5,
+          isSinkingFund: true,
+          funding: 'behind',
+          fundingBy: 40000),
+    ]);
+
+    expect(find.textContaining('behind'), findsNothing);
+    expect(find.text('left'), findsOneWidget);
   });
 }

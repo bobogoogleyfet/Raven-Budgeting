@@ -33,6 +33,12 @@ thread_local! {
 /// The demo gets a file of its own for the same reason it gets a directory of
 /// its own on a desktop: a demonstration must never be able to write into the
 /// real books, and on the web the two can be served from one origin.
+///
+/// Still the names from before the project was Raven Budgeting, and staying
+/// that way: these are keys in a browser's storage, where a page already in
+/// use keeps its books, and a new name would open an empty database in front
+/// of them. A desktop or a phone moves its file to the new name (see
+/// `api::db`); IndexedDB has no rename, so here the old name is the name.
 pub(crate) fn database_file(demo: bool) -> &'static str {
     if demo { "pacc-demo.db" } else { "pacc.db" }
 }

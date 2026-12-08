@@ -75,6 +75,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CategoryRateDto dco_decode_category_rate_dto(dynamic raw);
 
   @protected
+  CategoryUsageDto dco_decode_category_usage_dto(dynamic raw);
+
+  @protected
   ContextDto dco_decode_context_dto(dynamic raw);
 
   @protected
@@ -85,9 +88,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PlatformInt64 dco_decode_i_64(dynamic raw);
-
-  @protected
-  LanSyncDto dco_decode_lan_sync_dto(dynamic raw);
 
   @protected
   List<int> dco_decode_list_CastedPrimitive_i_64(dynamic raw);
@@ -111,6 +111,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<CategoryRateDto> dco_decode_list_category_rate_dto(dynamic raw);
 
   @protected
+  List<CategoryUsageDto> dco_decode_list_category_usage_dto(dynamic raw);
+
+  @protected
   List<FilterValueDto> dco_decode_list_filter_value_dto(dynamic raw);
 
   @protected
@@ -118,6 +121,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<MerchantDto> dco_decode_list_merchant_dto(dynamic raw);
+
+  @protected
+  List<PeerSummaryDto> dco_decode_list_peer_summary_dto(dynamic raw);
 
   @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
@@ -130,6 +136,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<SplitRowDto> dco_decode_list_split_row_dto(dynamic raw);
+
+  @protected
+  List<StoreDto> dco_decode_list_store_dto(dynamic raw);
 
   @protected
   List<SubtotalRowDto> dco_decode_list_subtotal_row_dto(dynamic raw);
@@ -168,6 +177,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<int>? dco_decode_opt_list_CastedPrimitive_i_64(dynamic raw);
 
   @protected
+  Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
+
+  @protected
+  PeerSummaryDto dco_decode_peer_summary_dto(dynamic raw);
+
+  @protected
   PreviewDto dco_decode_preview_dto(dynamic raw);
 
   @protected
@@ -177,10 +192,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RefreshDto dco_decode_refresh_dto(dynamic raw);
 
   @protected
+  RelayCredentialsDto dco_decode_relay_credentials_dto(dynamic raw);
+
+  @protected
+  RelaySyncDto dco_decode_relay_sync_dto(dynamic raw);
+
+  @protected
   SplitDraftDto dco_decode_split_draft_dto(dynamic raw);
 
   @protected
   SplitRowDto dco_decode_split_row_dto(dynamic raw);
+
+  @protected
+  StoreDto dco_decode_store_dto(dynamic raw);
 
   @protected
   SubtotalDraftDto dco_decode_subtotal_draft_dto(dynamic raw);
@@ -259,6 +283,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CategoryRateDto sse_decode_category_rate_dto(SseDeserializer deserializer);
 
   @protected
+  CategoryUsageDto sse_decode_category_usage_dto(SseDeserializer deserializer);
+
+  @protected
   ContextDto sse_decode_context_dto(SseDeserializer deserializer);
 
   @protected
@@ -269,9 +296,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PlatformInt64 sse_decode_i_64(SseDeserializer deserializer);
-
-  @protected
-  LanSyncDto sse_decode_lan_sync_dto(SseDeserializer deserializer);
 
   @protected
   List<int> sse_decode_list_CastedPrimitive_i_64(SseDeserializer deserializer);
@@ -301,6 +325,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<CategoryUsageDto> sse_decode_list_category_usage_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<FilterValueDto> sse_decode_list_filter_value_dto(
     SseDeserializer deserializer,
   );
@@ -310,6 +339,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<MerchantDto> sse_decode_list_merchant_dto(SseDeserializer deserializer);
+
+  @protected
+  List<PeerSummaryDto> sse_decode_list_peer_summary_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
@@ -324,6 +358,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<SplitRowDto> sse_decode_list_split_row_dto(SseDeserializer deserializer);
+
+  @protected
+  List<StoreDto> sse_decode_list_store_dto(SseDeserializer deserializer);
 
   @protected
   List<SubtotalRowDto> sse_decode_list_subtotal_row_dto(
@@ -372,6 +409,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
+  PeerSummaryDto sse_decode_peer_summary_dto(SseDeserializer deserializer);
+
+  @protected
   PreviewDto sse_decode_preview_dto(SseDeserializer deserializer);
 
   @protected
@@ -381,10 +424,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RefreshDto sse_decode_refresh_dto(SseDeserializer deserializer);
 
   @protected
+  RelayCredentialsDto sse_decode_relay_credentials_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RelaySyncDto sse_decode_relay_sync_dto(SseDeserializer deserializer);
+
+  @protected
   SplitDraftDto sse_decode_split_draft_dto(SseDeserializer deserializer);
 
   @protected
   SplitRowDto sse_decode_split_row_dto(SseDeserializer deserializer);
+
+  @protected
+  StoreDto sse_decode_store_dto(SseDeserializer deserializer);
 
   @protected
   SubtotalDraftDto sse_decode_subtotal_draft_dto(SseDeserializer deserializer);
@@ -480,6 +534,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_category_usage_dto(
+    CategoryUsageDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_context_dto(ContextDto self, SseSerializer serializer);
 
   @protected
@@ -496,9 +556,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_lan_sync_dto(LanSyncDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_CastedPrimitive_i_64(
@@ -537,6 +594,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_category_usage_dto(
+    List<CategoryUsageDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_filter_value_dto(
     List<FilterValueDto> self,
     SseSerializer serializer,
@@ -551,6 +614,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_merchant_dto(
     List<MerchantDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_peer_summary_dto(
+    List<PeerSummaryDto> self,
     SseSerializer serializer,
   );
 
@@ -574,6 +643,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     List<SplitRowDto> self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_list_store_dto(List<StoreDto> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_subtotal_row_dto(
@@ -630,6 +702,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_list_prim_u_8_strict(
+    Uint8List? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_peer_summary_dto(
+    PeerSummaryDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_preview_dto(PreviewDto self, SseSerializer serializer);
 
   @protected
@@ -642,10 +726,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_refresh_dto(RefreshDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_relay_credentials_dto(
+    RelayCredentialsDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_relay_sync_dto(RelaySyncDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_split_draft_dto(SplitDraftDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_split_row_dto(SplitRowDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_store_dto(StoreDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_subtotal_draft_dto(

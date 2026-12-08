@@ -13,6 +13,7 @@ import 'package:app/src/rust/api/db.dart';
 import 'package:app/src/widgets/cents_field.dart';
 import 'package:app/src/rust/api/transactions.dart' as rust_txn;
 import 'package:app/src/rust/frb_generated.dart';
+import 'package:app/src/sync/secret_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
@@ -26,7 +27,7 @@ void main() {
     // A temporary directory, never the real one. `openDatabase` creates the
     // file if it is absent, so pointing a test at the default path would
     // migrate and seed the user's own database.
-    dataDir = Directory.systemTemp.createTempSync('pacc_bridge_test');
+    dataDir = Directory.systemTemp.createTempSync('raven_bridge_test');
   });
 
   tearDownAll(() {
@@ -36,7 +37,7 @@ void main() {
   test('opens a database at the directory it is given', () async {
     final path = await openDatabase(appDataDir: dataDir.path, demo: false);
 
-    expect(path, '${dataDir.path}/pacc.db');
+    expect(path, '${dataDir.path}/raven.db');
     expect(File(path).existsSync(), isTrue);
   });
 
@@ -349,20 +350,28 @@ void main() {
     expect(row.isMultiMonth, isTrue);
   });
 
-  test('several amounts typed into one field come to their sum', () async {
+  test('the items of one category come to their sum', () async {
     await openDatabase(appDataDir: dataDir.path, demo: false);
 
-    // Three items rung up under one category. The adding is the core's: a
-    // frontend that does it has to do it again for every platform.
-    expect(amountValue('1.38 + 1.84')?.value, 322);
-    expect(amountValue('1.38 + 1.84 + 2.99')?.value, 621);
-
-    // A part not typed yet is nothing, not a zero.
-    expect(amountValue('1.38 + ')?.value, 138);
-    expect(amountValue(''), isNull);
+    // Three items rung up under one category, each in a field of its own. The
+    // adding is the core's: a frontend that does it has to do it again for
+    // every platform.
+    Cents sum(List<int> cents) => addUp([for (final c in cents) fromCore(c)]);
+    expect(sum([138, 184]).value, 322);
+    expect(sum([138, 184, 299]).value, 621);
 
     // A refund still works, and still subtracts.
-    expect(amountValue('-5.00 + 2.00')?.value, -300);
+    expect(sum([-500, 200]).value, -300);
+
+    // The rest of a subtotal is the core's too, and a rebate counts against
+    // the item it came off.
+    Cents rest(int subtotal, List<int> others) =>
+        remainderOf(fromCore(subtotal), [for (final c in others) fromCore(c)]);
+    expect(rest(5240, [899]).value, 4341);
+    expect(rest(10000, [2499, -500]).value, 8001);
+    expect(rest(899, [899]).value, 0);
+    // More taken than there was is a mistake to show, not a negative bill.
+    expect(() => rest(500, [899]), throwsA(anything));
   });
 
   test('this device names itself once and keeps that name', () async {
@@ -462,6 +471,55 @@ void main() {
     }
     expect(refused, isNotNull);
     expect((await listCategories()).length, before.length);
+  });
+
+  test('the relay settings keep the phrase only when told to, and never the '
+      'relay key', () async {
+    await openDatabase(appDataDir: dataDir.path, demo: false);
+    final phrase = await newRelayPhrase();
+
+    // Switched on with no phrase in the database at all: on a phone or a
+    // computer the phrase lives in the secure storage, not here.
+    await saveRelaySettings(enabled: true, url: 'https://relay.example.dev/');
+    var settings = await relaySettings();
+    expect(settings.enabled, isTrue);
+    expect(settings.url, 'https://relay.example.dev');
+    expect(settings.phrase, isEmpty);
+
+    // Where there is nowhere better, it is kept in its one spelling…
+    await saveRelayPhrase(phrase.toUpperCase().replaceAll('-', ' '));
+    expect((await relaySettings()).phrase, phrase);
+    // …refused if typed rather than made…
+    await expectLater(saveRelayPhrase('seven rusty kettles'), throwsA(isA<Object>()));
+    // …and taken out again once it has moved.
+    await saveRelayPhrase(null);
+    expect((await relaySettings()).phrase, isEmpty);
+
+    // Forgetting a relay key that was never kept is fine.
+    await forgetRelayClaimKey();
+    await saveRelaySettings(enabled: false, url: '');
+    settings = await relaySettings();
+    expect(settings.enabled, isFalse);
+  });
+
+  test('the system secure storage keeps a value, gives it back, and forgets '
+      'it', () async {
+    // Under an entry of its own, so the app's real sync code on this machine
+    // is never touched.
+    const store = SystemSecretStore(key: 'test.sync.code');
+    try {
+      await store.write('abacus-banjo-cactus-dingo-eagle-falcon');
+    } catch (error) {
+      // No keyring running: the case the app falls back to the database for.
+      markTestSkipped('no secure storage here: $error');
+      return;
+    }
+    try {
+      expect(await store.read(), 'abacus-banjo-cactus-dingo-eagle-falcon');
+    } finally {
+      await store.delete();
+    }
+    expect(await store.read(), isNull);
   });
 
   test('a file that is not a rate workbook is refused and the rates stay',

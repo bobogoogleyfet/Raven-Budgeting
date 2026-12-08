@@ -1,8 +1,15 @@
 import 'package:app/src/api.dart';
 import 'package:app/src/money.dart';
 import 'package:app/src/screens/entry_screen.dart';
+import 'package:app/src/widgets/shift_arrow_navigation.dart';
 import 'package:app/src/rust/api/entry.dart'
-    show AreaDto, CategoryRateDto, ContextDto, LocationDto, MerchantDto;
+    show
+        AreaDto,
+        CategoryRateDto,
+        CategoryUsageDto,
+        ContextDto,
+        LocationDto,
+        MerchantDto;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -48,6 +55,9 @@ class Fake {
   final List<String> ensured = [];
 
   Preview Function(SubtotalDraft draft)? previewResult;
+
+  /// Receipts per category, as the core would count them for [merchant].
+  List<CategoryUsageDto> Function(String? merchant) usage = (_) => const [];
   int saveId;
   Object? previewError;
   Object? saveError;
@@ -57,6 +67,8 @@ class Fake {
           category(1, 'Groceries'),
           category(2, 'Gas'),
           category(3, 'Household'),
+          category(4, 'Car Payment'),
+          category(5, 'Tithing'),
         ],
         listMerchants: () async =>
             [MerchantDto(id: 1, name: "Macey's", defaultCategoryId: null)],
@@ -85,6 +97,7 @@ class Fake {
             defaultCategoryId: 1,
             detailLevel: 'grouped',
             recentMerchants: const ["Macey's", 'Chevron'],
+            categoryUsage: usage(merchant),
           );
         },
         ensureLocation: (name) async {
@@ -106,7 +119,7 @@ class Fake {
 }
 
 Future<void> pump(WidgetTester tester, Fake fake) async {
-  tester.view.physicalSize = const Size(900, 1000);
+  tester.view.physicalSize = const Size(900, 1600);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
 
@@ -116,9 +129,51 @@ Future<void> pump(WidgetTester tester, Fake fake) async {
   await tester.pumpAndSettle();
 }
 
-/// Type into the one amount field of the first row.
-Future<void> enterAmount(WidgetTester tester, String text) async {
-  await tester.enterText(find.widgetWithText(TextField, '0.00').first, text);
+/// The receipt's subtotal, its main category, and the parts of its [i]th
+/// other category: letters, item count, and item [j].
+final subtotalField = find.byKey(const ValueKey('entry-subtotal'));
+final mainField = find.byKey(const ValueKey('entry-main'));
+Finder groupField(int i) => find.descendant(
+      of: find.byKey(ValueKey('entry-group-$i')),
+      matching: find.byType(TextField),
+    );
+Finder countField(int i) => find.byKey(ValueKey('entry-count-$i'));
+Finder priceField(int i, int j) => find.byKey(ValueKey('entry-price-$i-$j'));
+
+/// Put an amount on the receipt: one Groceries item.
+Future<void> enterAmount(WidgetTester tester, String digits) async {
+  await enterGroup(tester, 0, 'Gro', [digits]);
+}
+
+/// Fill in other category [i]: pick it by typing the start of its name and
+/// Enter, as a person does, then its count and its items.
+Future<void> enterGroup(
+  WidgetTester tester,
+  int i,
+  String name,
+  List<String> prices,
+) async {
+  await pickGroup(tester, i, name);
+  await tester.enterText(countField(i), '${prices.length}');
+  await tester.pumpAndSettle();
+  for (int j = 0; j < prices.length; j++) {
+    await tester.enterText(priceField(i, j), prices[j]);
+  }
+  await settle(tester);
+}
+
+/// Choose other category [i] from its list: the start of a name, and Enter.
+Future<void> pickGroup(WidgetTester tester, int i, String name) async {
+  await tester.tap(groupField(i));
+  await tester.pumpAndSettle();
+  await tester.enterText(groupField(i), name);
+  await tester.pumpAndSettle();
+  await tester.testTextInput.receiveAction(TextInputAction.done);
+  await tester.pumpAndSettle();
+}
+
+/// Let the preview run.
+Future<void> settle(WidgetTester tester) async {
   // Past the debounce: the preview waits 150ms so typing "154.32" is one round
   // trip rather than six.
   await tester.pump(const Duration(milliseconds: 200));
@@ -131,9 +186,12 @@ void main() {
     await pump(tester, fake);
 
     expect(find.text('Store'), findsOneWidget);
-    expect(find.text('Categories'), findsOneWidget);
-    // One blank row to start, and no way to remove the only one.
-    expect(find.widgetWithText(TextField, '0.00'), findsOneWidget);
+    expect(find.text('Receipt subtotal'), findsOneWidget);
+    expect(find.text('Main category'), findsOneWidget);
+    expect(find.text('Other categories'), findsOneWidget);
+    // One blank category to start, and no way to remove the only one.
+    expect(groupField(0), findsOneWidget);
+    expect(groupField(1), findsNothing);
     expect(find.byTooltip('Remove this category'), findsNothing);
     expect(find.text("Macey's"), findsWidgets);
     expect(fake.contexts, [null]);
@@ -170,24 +228,6 @@ void main() {
     await enterAmount(tester, '10.00');
 
     expect(fake.previews.last.txnDate, matches(RegExp(r'^\d{4}-\d{2}-\d{2}$')));
-  });
-
-  testWidgets('adding and removing rows', (tester) async {
-    final fake = Fake();
-    await pump(tester, fake);
-
-    await tester.tap(find.text('Add category'));
-    await tester.pumpAndSettle();
-
-    expect(find.widgetWithText(TextField, '0.00'), findsNWidgets(2));
-    // Now that there are two, either can go.
-    expect(find.byTooltip('Remove this category'), findsNWidgets(2));
-
-    await tester.tap(find.byTooltip('Remove this category').first);
-    await tester.pumpAndSettle();
-
-    expect(find.widgetWithText(TextField, '0.00'), findsOneWidget);
-    expect(find.byTooltip('Remove this category'), findsNothing);
   });
 
   testWidgets('blockers show and block the save', (tester) async {
@@ -249,7 +289,14 @@ void main() {
     // $7.28 of groceries owes $0.22, not $0.53 — the reduced rate on
     // unprepared food, worked out by the core.
     expect(find.text('Does this match your receipt?'), findsOneWidget);
-    expect(find.text(r'$7.50'), findsOneWidget);
+    // In the check itself; the form's own totals behind it say the same.
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text(r'$7.50'),
+      ),
+      findsOneWidget,
+    );
     expect(fake.saves, isEmpty);
 
     await tester.tap(find.widgetWithText(FilledButton, 'Save & New'));
@@ -407,7 +454,7 @@ void main() {
             tax: 22,
             total: 750,
           );
-    tester.view.physicalSize = const Size(900, 1000);
+    tester.view.physicalSize = const Size(900, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 
@@ -466,7 +513,10 @@ void main() {
     // The field used to offer "Press Enter to add “Vet”" while onCommit quietly
     // matched nothing — so the prompt promised a category, none was made, and
     // the row was left with no category at all.
-    final category = find.widgetWithText(TextField, 'Select a category');
+    final category = find.descendant(
+      of: mainField,
+      matching: find.byType(TextField),
+    );
     expect(category, findsOneWidget);
     // Tapped first: the suggestion list is an overlay that opens on focus, and
     // enterText alone does not raise it.
@@ -494,7 +544,10 @@ void main() {
     final fake = Fake();
     await pump(tester, fake);
 
-    final category = find.widgetWithText(TextField, 'Select a category');
+    final category = find.descendant(
+      of: mainField,
+      matching: find.byType(TextField),
+    );
     await tester.tap(category);
     await tester.pumpAndSettle();
     await tester.enterText(category, 'Groc');
@@ -564,7 +617,7 @@ void main() {
             total: 750,
           );
     int saves = 0;
-    tester.view.physicalSize = const Size(900, 1000);
+    tester.view.physicalSize = const Size(900, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
@@ -680,5 +733,437 @@ void main() {
       isTrue,
       reason: 'the store field is next',
     );
+  });
+
+  testWidgets('Enter in the note lands on Save expense, and Enter saves',
+      (tester) async {
+    final fake = Fake(
+      previewResult: (_) =>
+          preview(rows: [row(1, 'Groceries', 728, 22)], subtotal: 728, tax: 22, total: 750),
+    );
+    await pump(tester, fake);
+    await enterAmount(tester, '7.28');
+
+    final note = find.widgetWithText(TextField, 'optional');
+    await tester.showKeyboard(note);
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+
+    final save = find.widgetWithText(FilledButton, 'Save expense');
+    final button = tester.widget<FilledButton>(save);
+    expect(button.focusNode?.hasFocus, isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+
+    // The check opens with its default action focused, so Enter again files it.
+    expect(find.text('Does this match your receipt?'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(fake.saves, hasLength(1));
+  });
+
+  group('Shift and the arrows move between fields', () {
+    Future<void> pumpWithArrows(WidgetTester tester, Fake fake) async {
+      tester.view.physicalSize = const Size(900, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          // As the app installs it: above the navigator.
+          builder: (context, child) => ShiftArrowNavigation(child: child!),
+          home: Scaffold(body: EntryScreen(core: fake.api)),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> shift(WidgetTester tester, LogicalKeyboardKey arrow) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(arrow);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pumpAndSettle();
+    }
+
+    bool focused(WidgetTester tester, Finder f) =>
+        tester.widget<TextField>(f).focusNode?.hasFocus ?? false;
+
+    // The date is three fields — month, day, year — and the store comes next.
+    Finder date(int i) => find.byType(TextField).at(i);
+    final store = find.widgetWithText(TextField, 'Select a store');
+
+    testWidgets('Shift+Up from the store goes back to the date',
+        (tester) async {
+      await pumpWithArrows(tester, Fake());
+      await tester.tap(store);
+      await tester.pumpAndSettle();
+      // The store's list opens on focus; Shift+Up must leave, not scroll it.
+      await shift(tester, LogicalKeyboardKey.arrowUp);
+
+      expect(
+        [for (int i = 0; i < 3; i++) focused(tester, date(i))],
+        contains(true),
+      );
+      expect(focused(tester, store), isFalse);
+    });
+
+    testWidgets('Shift+Left and Right walk the parts of the date',
+        (tester) async {
+      await pumpWithArrows(tester, Fake());
+      // The form opens on the month.
+      expect(focused(tester, date(0)), isTrue);
+
+      await shift(tester, LogicalKeyboardKey.arrowRight);
+      expect(focused(tester, date(1)), isTrue);
+      await shift(tester, LogicalKeyboardKey.arrowRight);
+      expect(focused(tester, date(2)), isTrue);
+      await shift(tester, LogicalKeyboardKey.arrowLeft);
+      expect(focused(tester, date(1)), isTrue);
+    });
+
+    testWidgets('down the receipt: subtotal, main category, lines',
+        (tester) async {
+      await pumpWithArrows(tester, Fake());
+      // From the subtotal: under the store are its recent-store buttons, and
+      // Shift+Down from the store rightly stops on those first.
+      await tester.tap(subtotalField);
+      await tester.pumpAndSettle();
+
+      Future<void> expectOn(Finder f, String reason) async => expect(
+            tester
+                .widget<TextField>(
+                  find.descendant(
+                    of: f,
+                    matching: find.byType(TextField),
+                    matchRoot: true,
+                  ),
+                )
+                .focusNode
+                ?.hasFocus,
+            isTrue,
+            reason: reason,
+          );
+
+      await shift(tester, LogicalKeyboardKey.arrowDown);
+      await expectOn(mainField, 'the main category is under the subtotal');
+      await shift(tester, LogicalKeyboardKey.arrowDown);
+      // The first other category's row: its letters or its count, whichever
+      // sits nearer the middle of the field above.
+      bool on(Finder f) =>
+          tester.widget<TextField>(f).focusNode?.hasFocus ?? false;
+      expect(on(groupField(0)) || on(countField(0)), isTrue,
+          reason: 'then the first other category');
+      await shift(tester, LogicalKeyboardKey.arrowUp);
+      await expectOn(mainField, 'and back up');
+      await shift(tester, LogicalKeyboardKey.arrowUp);
+      await expectOn(subtotalField, 'to the subtotal');
+    });
+  });
+
+  group('the main category and the others', () {
+    /// Pick [name] as the main category, the way a person does.
+    Future<void> chooseMain(WidgetTester tester, String name) async {
+      final field = find.descendant(
+        of: mainField,
+        matching: find.byType(TextField),
+      );
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      await tester.enterText(field, name);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(name).last);
+      await settle(tester);
+    }
+
+    Future<void> enterSubtotal(WidgetTester tester, String digits) async {
+      await tester.enterText(subtotalField, digits);
+      await settle(tester);
+    }
+
+    Future<void> enter(WidgetTester tester) async {
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+    }
+
+    bool focused(WidgetTester tester, Finder f) =>
+        tester
+            .widget<TextField>(
+              find.descendant(
+                of: f,
+                matching: find.byType(TextField),
+                matchRoot: true,
+              ),
+            )
+            .focusNode
+            ?.hasFocus ??
+        false;
+
+    Map<int?, int> sent(Fake fake) => {
+          for (final row in fake.previews.last.rows)
+            row.categoryId: row.subtotal.value,
+        };
+
+    testWidgets('one category is its subtotal, and nothing else to type',
+        (tester) async {
+      final fake = Fake();
+      await pump(tester, fake);
+      await chooseMain(tester, 'Groceries');
+      await enterSubtotal(tester, '5240');
+
+      expect(sent(fake), {1: 5240});
+    });
+
+    testWidgets('the main category gets the rest of the subtotal',
+        (tester) async {
+      final fake = Fake();
+      await pump(tester, fake);
+      await chooseMain(tester, 'Groceries');
+      await enterSubtotal(tester, '5240');
+      // Two household items off a long grocery receipt.
+      await enterGroup(tester, 0, 'Hou', ['899', '250']);
+
+      expect(sent(fake), {1: 4091, 3: 1149});
+      expect(find.text('Household'), findsWidgets);
+      expect(find.text(r'= $11.49 before tax'), findsOneWidget);
+    });
+
+    testWidgets('a rebate is an item of its own, with a minus',
+        (tester) async {
+      final fake = Fake();
+      await pump(tester, fake);
+      await chooseMain(tester, 'Groceries');
+      await enterSubtotal(tester, '10000');
+      // A Costco item and the rebate printed under it.
+      await enterGroup(tester, 0, 'Hou', ['2499', '-500']);
+
+      expect(find.widgetWithText(TextField, '-5.00'), findsOneWidget);
+      expect(sent(fake), {1: 8001, 3: 1999});
+    });
+
+    testWidgets('a count makes that many boxes, one per item', (tester) async {
+      final fake = Fake();
+      await pump(tester, fake);
+      await pickGroup(tester, 0, 'Hou');
+      await tester.enterText(countField(0), '3');
+      await tester.pumpAndSettle();
+
+      expect(priceField(0, 2), findsOneWidget);
+      expect(priceField(0, 3), findsNothing);
+      expect(find.text('Item 3'), findsOneWidget);
+
+      // A line short: one more box, and the count follows.
+      await tester.tap(find.text('Add item'));
+      await tester.pumpAndSettle();
+      expect(priceField(0, 3), findsOneWidget);
+      expect(find.widgetWithText(TextField, '4'), findsOneWidget);
+    });
+
+    testWidgets('Enter: category, count, each item, then the next category',
+        (tester) async {
+      final fake = Fake();
+      await pump(tester, fake);
+
+      // The start of a name that only one category has, and Enter, picks it
+      // and moves on to the count.
+      await pickGroup(tester, 0, 'hou');
+      expect(find.widgetWithText(TextField, 'Household'), findsOneWidget);
+      expect(focused(tester, countField(0)), isTrue);
+
+      await tester.enterText(countField(0), '2');
+      await tester.pumpAndSettle();
+      await enter(tester);
+      expect(focused(tester, priceField(0, 0)), isTrue);
+
+      await tester.enterText(priceField(0, 0), '100');
+      await enter(tester);
+      expect(focused(tester, priceField(0, 1)), isTrue);
+
+      await tester.enterText(priceField(0, 1), '200');
+      await enter(tester);
+      expect(groupField(1), findsOneWidget);
+      expect(focused(tester, groupField(1)), isTrue);
+
+      // Enter with no category: no more of them, on to the note.
+      await enter(tester);
+      expect(focused(tester, find.widgetWithText(TextField, 'optional')), isTrue);
+    });
+
+    testWidgets('Enter on a start two names share waits for more',
+        (tester) async {
+      final fake = Fake();
+      await pump(tester, fake);
+      // Gas and Groceries both start with G: Enter takes neither.
+      await pickGroup(tester, 0, 'G');
+      expect(find.widgetWithText(TextField, 'Gas'), findsNothing);
+      expect(find.widgetWithText(TextField, 'Groceries'), findsNothing);
+
+      // Prices with no category are said, and not filed.
+      await tester.enterText(countField(0), '1');
+      await tester.pumpAndSettle();
+      await tester.enterText(priceField(0, 0), '500');
+      await settle(tester);
+      expect(find.textContaining('Choose a category'), findsWidgets);
+      expect(fake.previews, isEmpty, reason: 'nothing is filed on a guess');
+      final save = tester.widget<FilledButton>(
+        find.widgetWithText(FilledButton, 'Save expense'),
+      );
+      expect(save.onPressed, isNull);
+    });
+
+    testWidgets('more taken than the subtotal holds is said, not filed',
+        (tester) async {
+      final fake = Fake();
+      await pump(tester, fake);
+      await chooseMain(tester, 'Groceries');
+      await enterSubtotal(tester, '500');
+      await enterGroup(tester, 0, 'Hou', ['899']);
+
+      expect(find.textContaining('more than the receipt'), findsWidgets);
+      expect(
+        fake.previews.where((d) => d.rows.any((r) => r.categoryId == 3)),
+        isEmpty,
+        reason: 'the household item is never sent',
+      );
+      final save = tester.widget<FilledButton>(
+        find.widgetWithText(FilledButton, 'Save expense'),
+      );
+      expect(save.onPressed, isNull);
+    });
+
+    testWidgets('the totals show each category and the whole receipt',
+        (tester) async {
+      final fake = Fake(
+        previewResult: (_) => preview(
+          rows: [row(1, 'Groceries', 4341, 130), row(3, 'Household', 899, 67)],
+          subtotal: 5240,
+          tax: 197,
+          total: 5437,
+        ),
+      );
+      await pump(tester, fake);
+      await enterAmount(tester, '100');
+
+      expect(find.text('Totals'), findsOneWidget);
+      expect(find.text(r'$54.37'), findsOneWidget);
+      expect(find.text(r'$52.40 + $1.97 tax'), findsOneWidget);
+    });
+
+    testWidgets('the main category list puts this store first, then overall',
+        (tester) async {
+      final fake = Fake()
+        ..usage = (merchant) => [
+              // Household is this store's habit; Gas the household's.
+              CategoryUsageDto(categoryId: 3, atMerchant: 4, overall: 4),
+              CategoryUsageDto(categoryId: 2, atMerchant: 0, overall: 9),
+            ];
+      await pump(tester, fake);
+      final field = find.descendant(
+        of: mainField,
+        matching: find.byType(TextField),
+      );
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+
+      double top(String name) => tester.getTopLeft(find.text(name).last).dy;
+      expect(top('Household'), lessThan(top('Gas')));
+      expect(top('Gas'), lessThan(top('Groceries')));
+    });
+
+    testWidgets('every amount lines up on the right', (tester) async {
+      final fake = Fake();
+      await pump(tester, fake);
+      await tester.enterText(subtotalField, '5240');
+      await enterGroup(tester, 0, 'Hou', ['899', '250']);
+
+      final right = tester.getTopRight(subtotalField).dx;
+      expect(tester.getTopRight(priceField(0, 1)).dx, right);
+      // And the digits inside each box sit at its right edge too.
+      final box = tester.widget<TextField>(
+        find.descendant(of: priceField(0, 0), matching: find.byType(TextField)),
+      );
+      expect(box.textAlign, TextAlign.right);
+    });
+
+    testWidgets('Shift+Enter in an item goes straight to the note',
+        (tester) async {
+      final fake = Fake();
+      await pump(tester, fake);
+      await enterGroup(tester, 0, 'Hou', ['899', '', '']);
+      await tester.tap(priceField(0, 0));
+      await tester.pumpAndSettle();
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pumpAndSettle();
+
+      expect(
+        focused(tester, find.widgetWithText(TextField, 'optional')),
+        isTrue,
+      );
+      // Past the empty boxes, and no new category opened on the way.
+      expect(groupField(1), findsNothing);
+    });
+
+    testWidgets('items run down one column, the first level with the count',
+        (tester) async {
+      final fake = Fake();
+      await pump(tester, fake);
+      await enterGroup(tester, 0, 'Hou', ['899', '250', '-100']);
+
+      final count = tester.getRect(countField(0));
+      final first = tester.getRect(priceField(0, 0));
+      final second = tester.getRect(priceField(0, 1));
+      final third = tester.getRect(priceField(0, 2));
+
+      expect(first.top, count.top);
+      expect(first.left, greaterThan(count.right));
+      // One under another, on one right edge.
+      expect(second.top, greaterThan(first.bottom));
+      expect(third.top, greaterThan(second.bottom));
+      expect(second.right, first.right);
+      expect(third.right, first.right);
+    });
+
+    testWidgets('Gas is never split: no other categories to ask about',
+        (tester) async {
+      final fake = Fake();
+      await pump(tester, fake);
+      // Something typed below first, then the main category set to Gas.
+      await enterGroup(tester, 0, 'Hou', ['899']);
+      await chooseMain(tester, 'Gas');
+      await enterSubtotal(tester, '4000');
+
+      expect(find.text('Other categories'), findsNothing);
+      expect(groupField(0), findsNothing);
+      // The whole receipt is fuel; what was typed below is not filed.
+      expect(sent(fake), {2: 4000});
+
+      // Enter from the main category goes straight on to the note.
+      final main = find.descendant(of: mainField, matching: find.byType(TextField));
+      await tester.tap(main);
+      await tester.pumpAndSettle();
+      await enter(tester);
+      expect(focused(tester, find.widgetWithText(TextField, 'optional')), isTrue);
+    });
+
+    testWidgets('a car payment and tithing are never split either', (tester) async {
+      final fake = Fake();
+      await pump(tester, fake);
+      await chooseMain(tester, 'Car Payment');
+      await enterSubtotal(tester, '45000');
+
+      expect(find.text('Other categories'), findsNothing);
+      expect(sent(fake), {4: 45000});
+
+      // Nor is tithing.
+      await chooseMain(tester, 'Tithing');
+      expect(find.text('Other categories'), findsNothing);
+      expect(sent(fake), {5: 45000});
+
+      // And the section comes back for a category that can be split.
+      await chooseMain(tester, 'Groceries');
+      expect(find.text('Other categories'), findsOneWidget);
+    });
   });
 }

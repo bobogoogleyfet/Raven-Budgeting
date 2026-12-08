@@ -122,7 +122,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
   ///
   /// Reachable from the screen that shows budgets and from the overview's
   /// empty state, because those are the two places someone notices a budget is
-  /// missing. Before this, the only way to set one was `pacc budget set`.
+  /// missing. Before this, the only way to set one was `raven budget set`.
   Future<void> _setBudget([BudgetRow? row]) async {
     final List<CategoryDto> categories;
     try {

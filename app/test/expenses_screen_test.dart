@@ -128,6 +128,8 @@ Future<void> pump(
   Harness harness, {
   double width = 1000,
   String month = pinnedMonth,
+  ExpensesView? view,
+  Key? key,
 }) async {
   tester.view.physicalSize = Size(width, 900);
   tester.view.devicePixelRatio = 1;
@@ -137,6 +139,8 @@ Future<void> pump(
     MaterialApp(
       home: Scaffold(
         body: ExpensesScreen(
+          key: key,
+          view: view,
           load: harness.load,
           loadTotals: harness.loadTotals,
           loadFilterValues: harness.loadValues,
@@ -696,5 +700,28 @@ void main() {
     final Rect totals = tester.getRect(find.byKey(const Key('expense-totals')));
     expect(fab.overlaps(totals), isFalse);
     expect(totals.bottom, tester.view.physicalSize.height);
+  });
+
+  testWidgets('filters, sort and month outlive the screen being rebuilt',
+      (tester) async {
+    // The app rebuilds the screen on every visit and after every saved
+    // expense or sync; the reader's place is kept outside it.
+    final view = ExpensesView();
+    final harness = Harness(rows: manyExpenses(3));
+    await pump(tester, harness, view: view, key: const ValueKey(1));
+
+    await tester.tap(find.byTooltip('Previous month'));
+    await tester.pumpAndSettle();
+    await openMenu(tester, 'Store');
+    await tester.tap(find.text('Chevron'));
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(5, 5)); // close the menu
+    await tester.pumpAndSettle();
+
+    // A new screen, as after a save: same place.
+    await pump(tester, harness, view: view, key: const ValueKey(2));
+    expect(find.text('July 2026'), findsOneWidget);
+    expect(harness.lastQuery.from, '2026-07-01');
+    expect(harness.lastQuery.merchantIds, [2]);
   });
 }

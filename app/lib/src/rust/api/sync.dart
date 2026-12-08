@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `checked_phrase`, `now_millis`, `rendered`, `resolve_peer`
+// These functions are ignored because they are not marked as `pub`: `checked_phrase`, `checked_relay_url`, `now_millis`, `rendered`, `resolve_peer`
 
 /// This device's name within the sync group, minting one if it has never had
 /// one.
@@ -31,6 +31,105 @@ Future<SyncStatusDto> syncStatus() =>
 /// [`UNPAIRED`] since a bundle has to name somebody.
 Future<Uint8List> exportBundle({String? peer, required String phrase}) =>
     RustLib.instance.api.crateApiSyncExportBundle(peer: peer, phrase: phrase);
+
+/// [`export_bundle`], or `None` when it is not worth sending.
+///
+/// For a push that runs on a timer — the relay's, every few minutes and a
+/// couple of seconds after each local change. Posting an empty bundle each
+/// time would fill the peer's inbox with envelopes it has to fetch, decrypt
+/// and delete to learn nothing. Nothing is marked as sent when this returns
+/// `None`, so nothing is skipped.
+///
+/// A bundle with nothing in it is still written in the two cases where it is
+/// the point, and is posted and marked like any other:
+///
+/// * to a peer this device has never delivered anything to — the first
+///   bundle after joining is what introduces this device, and one that was
+///   lost is written again ([`peers_never_sent_to`]);
+/// * to a peer that has sent changes since this device last sent it
+///   anything, a day or more ago — an acknowledgement, so that a device that
+///   never edits still says what it has received, and a bundle lost on the
+///   way to it is sent again (`docs/relay.md`, "Resending").
+///
+/// `None` too when this device has no peers: a timed push has nobody to send
+/// to until a device has joined and introduced itself.
+Future<Uint8List?> exportBundleIfChanged({
+  String? peer,
+  required String phrase,
+}) => RustLib.instance.api.crateApiSyncExportBundleIfChanged(
+  peer: peer,
+  phrase: phrase,
+);
+
+/// The peers this device has never delivered a bundle to.
+///
+/// A peer listed here is owed a bundle even when there is nothing in it: the
+/// first bundle a device sends is what introduces it (`docs/relay.md`,
+/// "Joining"), and one that was lost has to be sent again rather than waiting
+/// for the next change made here. [`export_bundle_if_changed`] already
+/// writes one for these; [`export_bundle`] always does. A peer leaves the
+/// list once [`mark_delivered`] has recorded a bundle to it, an empty one
+/// included.
+Future<List<String>> peersNeverSentTo() =>
+    RustLib.instance.api.crateApiSyncPeersNeverSentTo();
+
+/// Every device this one syncs with, and when it last heard from and wrote to
+/// each. For a "devices" list, where one that has gone quiet can be seen and
+/// forgotten.
+Future<List<PeerSummaryDto>> peerSummaries() =>
+    RustLib.instance.api.crateApiSyncPeerSummaries();
+
+/// Stop syncing with a device — one that was lost, sold or reset — and forget
+/// what was recorded about it. Nothing more is sent to it; what it already
+/// contributed stays. A device that still holds the phrase can come back by
+/// joining again, or simply by sending, which records it afresh.
+///
+/// `false` when no such device was known, which is not an error: forgetting
+/// twice is forgetting once.
+Future<bool> forgetPeer({required String device}) =>
+    RustLib.instance.api.crateApiSyncForgetPeer(device: device);
+
+/// The relay mailbox and token a pairing phrase names.
+///
+/// Slow on purpose — it is the same Argon2id the bundle key uses — so the
+/// app works it out once per phrase and keeps the answer, rather than once
+/// per request. It touches no database, and needs none open.
+///
+/// Takes only a generated phrase in its canonical spelling — what
+/// [`new_relay_phrase`] and [`normalise_relay_phrase`] return — and refuses
+/// anything else, the user's own spelling of a valid phrase included. That
+/// same string has to seal and open every bundle, and sealing takes a phrase
+/// byte for byte; quietly accepting another spelling here would find the
+/// mailbox and then fail to open what is in it.
+Future<RelayCredentialsDto> relayCredentials({required String phrase}) =>
+    RustLib.instance.api.crateApiSyncRelayCredentials(phrase: phrase);
+
+/// A fresh phrase for a relay: six words drawn at random from the EFF's
+/// large wordlist, joined with hyphens, about 77 bits.
+///
+/// The only way a relay phrase should come into being. On a relay the phrase
+/// alone opens the mailbox — there is no file to hand over as well — so one
+/// a person made up is a mailbox somebody else can find. Shown once on the
+/// device that invites, and typed (or scanned) on the one that joins.
+Future<String> newRelayPhrase() =>
+    RustLib.instance.api.crateApiSyncNewRelayPhrase();
+
+/// Whether this could be a generated relay phrase, in any spelling a person
+/// might retype it in: any case, spaces or hyphens between the words.
+///
+/// For live feedback in a text field. Before using what was typed for
+/// anything, put it through [`normalise_relay_phrase`].
+Future<bool> isRelayPhrase({required String phrase}) =>
+    RustLib.instance.api.crateApiSyncIsRelayPhrase(phrase: phrase);
+
+/// The one spelling of a relay phrase someone retyped, or why it is not one.
+///
+/// Call it once, where the phrase is entered, and use the result for
+/// everything after — the credentials, every bundle sealed or opened, and the
+/// stored setting. A phrase in capitals must open what its lowercase original
+/// sealed, and only the same string does.
+Future<String> normaliseRelayPhrase({required String phrase}) =>
+    RustLib.instance.api.crateApiSyncNormaliseRelayPhrase(phrase: phrase);
 
 /// Build the sealed file a device with nothing of its own joins from: every
 /// record here, addressed to nobody.
@@ -98,35 +197,58 @@ Future<AppliedDto> joinBundle({
 /// the only case with nothing to say.
 Future<String?> canJoin() => RustLib.instance.api.crateApiSyncCanJoin();
 
-/// What this device has been told about syncing over the local network.
-Future<LanSyncDto> lanSync() => RustLib.instance.api.crateApiSyncLanSync();
+/// What this device has been told about syncing through a relay.
+Future<RelaySyncDto> relaySync() =>
+    RustLib.instance.api.crateApiSyncRelaySync();
 
-/// Remember whether to sync over the local network, and with what phrase.
+/// Remember whether to sync through a relay, and which one.
 ///
-/// # Why the phrase is stored at all
+/// The phrase is not here: where it is kept is the app's business rather than
+/// the database's ([`set_relay_phrase`]), so whether one is held cannot be
+/// checked from here either. The app turns this on only with a generated
+/// phrase in hand, having just used it.
 ///
-/// Everywhere else in this app the phrase is typed and forgotten, because
-/// everywhere else a human is present at the moment a file is written. An
-/// automatic exchange has nobody to ask: a receipt entered on the phone has to
-/// reach the laptop while the laptop's owner is asleep, and a phrase held only
-/// in memory would mean re-typing it on both devices after every restart —
-/// which is the same as the feature not existing.
+/// Enabling needs a URL that is plainly a web address; without one the switch
+/// would read as on while nothing could ever be sent, a failure that only
+/// shows as silence.
+Future<void> setRelaySync({required bool enabled, required String url}) =>
+    RustLib.instance.api.crateApiSyncSetRelaySync(enabled: enabled, url: url);
+
+/// Keep the pairing phrase in this database, or with `None` take it out.
 ///
-/// It goes in `app_setting`, in the same database file as the ledger it
-/// protects. That sounds worse than it is: the phrase seals bundles *in
-/// transit*, and anybody who can read this table can already read every
-/// receipt in the file next to it, so storing it here gives an attacker
-/// nothing they did not already have. What it must never do is travel —
-/// `app_setting` is not a synced entity, so it cannot.
+/// # Only where there is nowhere better
 ///
-/// Enabling with an empty phrase is refused rather than saved: the switch
-/// would read as on while nothing could ever be sealed, and the failure would
-/// only show up as silence.
-Future<void> setLanSync({required bool enabled, required String phrase}) =>
-    RustLib.instance.api.crateApiSyncSetLanSync(
-      enabled: enabled,
-      phrase: phrase,
-    );
+/// An automatic exchange has nobody present to type the phrase, so it has to
+/// be kept somewhere. On a phone or a computer that is the operating system's
+/// secure storage — the Keychain, the Android Keystore, the Windows
+/// credential store, the Secret Service on Linux — which the Dart side owns,
+/// and from where it hands the phrase to every call here that seals or opens
+/// a bundle. Nothing here keeps it then, so a copy of the database (`raven
+/// backup`, a backup of the computer) does not carry the key to the budget's
+/// mailbox.
+///
+/// A browser has no such storage, and a computer without a keyring service
+/// may not either; there, and only there, the phrase lives here, in
+/// `app_setting`, which never syncs. `None` is how the app clears it once it
+/// has moved the phrase somewhere better.
+///
+/// A phrase given here must be a generated one ([`new_relay_phrase`]), in any
+/// spelling [`normalise_relay_phrase`] accepts; it is stored in canonical form,
+/// so what is read back is exactly what the credentials and every bundle key
+/// must be derived from.
+Future<void> setRelayPhrase({String? phrase}) =>
+    RustLib.instance.api.crateApiSyncSetRelayPhrase(phrase: phrase);
+
+/// Remove the relay key an older release kept in this database.
+///
+/// The relay key opens new mailboxes on the owner's relay (`docs/relay.md`,
+/// *Claiming a mailbox takes the relay key*), and it is needed for that one
+/// request only. The app now asks for it when a claim is due, sends it in that
+/// request's header and forgets it; older releases kept it in `app_setting`,
+/// where every copy of the database carried it. The app calls this at
+/// start-up so that copy goes. Removing a key that is not there is fine.
+Future<void> forgetRelayClaimKey() =>
+    RustLib.instance.api.crateApiSyncForgetRelayClaimKey();
 
 /// What importing a bundle did.
 ///
@@ -182,28 +304,104 @@ class AppliedDto {
           unknownKinds == other.unknownKinds;
 }
 
-/// Whether this device syncs over the local network, and the phrase it uses.
-class LanSyncDto {
-  /// Off until somebody turns it on. Discovery broadcasts this device's
-  /// existence to every machine on the Wi-Fi, which is not something to
-  /// start on a user's behalf.
-  final bool enabled;
+/// One device this one syncs with, as a list of devices shows it.
+class PeerSummaryDto {
+  /// Its name within the sync group: the uuid it minted for itself.
+  final String device;
 
-  /// Empty until a pairing phrase has been set. Kept so the exchange can
-  /// happen without a human present — see [`set_lan_sync`].
-  final String phrase;
+  /// When a bundle from it was last applied here, in milliseconds since the
+  /// epoch. `None` if never — or not since this release began recording it.
+  final int? lastReceivedMillis;
 
-  const LanSyncDto({required this.enabled, required this.phrase});
+  /// When this device last handed it a bundle, in milliseconds since the
+  /// epoch, on the clock that bundle was stamped with. `None` likewise.
+  final int? lastSentMillis;
+
+  const PeerSummaryDto({
+    required this.device,
+    this.lastReceivedMillis,
+    this.lastSentMillis,
+  });
 
   @override
-  int get hashCode => enabled.hashCode ^ phrase.hashCode;
+  int get hashCode =>
+      device.hashCode ^ lastReceivedMillis.hashCode ^ lastSentMillis.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is LanSyncDto &&
+      other is PeerSummaryDto &&
+          runtimeType == other.runtimeType &&
+          device == other.device &&
+          lastReceivedMillis == other.lastReceivedMillis &&
+          lastSentMillis == other.lastSentMillis;
+}
+
+/// Where a sync group's bundles wait on a relay, and the right to read them.
+///
+/// Both come from the pairing phrase (`docs/relay.md`), worked out here so
+/// that every device derives them identically; the Dart side only puts them
+/// in URLs and headers. The token is a secret — anybody holding it with the
+/// mailbox can read and delete everything waiting for the group — so it goes
+/// in an `Authorization` header and nowhere else, never a log line.
+class RelayCredentialsDto {
+  /// 32 lowercase hex characters: the path segment after `/v1/`.
+  final String mailbox;
+
+  /// 64 lowercase hex characters: `Authorization: Bearer {token}`, and the
+  /// `bearer.{token}` subprotocol of a watch socket.
+  final String token;
+
+  const RelayCredentialsDto({required this.mailbox, required this.token});
+
+  @override
+  int get hashCode => mailbox.hashCode ^ token.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RelayCredentialsDto &&
+          runtimeType == other.runtimeType &&
+          mailbox == other.mailbox &&
+          token == other.token;
+}
+
+/// Whether this device syncs through a relay, where, and — where the database
+/// is the only place to keep it — with what phrase.
+class RelaySyncDto {
+  /// Off until somebody turns it on: it sends this device's (sealed)
+  /// changes to a server somebody chose, which is theirs to decide.
+  final bool enabled;
+
+  /// The relay's base URL, without a trailing slash. Empty until set.
+  final String url;
+
+  /// The pairing phrase as this database holds it, which is only where the
+  /// app keeps it when it has nowhere better: see [`set_relay_phrase`].
+  /// Empty when the database holds none — on a phone or a computer, once
+  /// the phrase is in the system's secure storage, that is always.
+  ///
+  /// Whatever is stored, so it may be a phrase an older release let
+  /// somebody type, which the relay will refuse; [`is_relay_phrase`] says
+  /// which.
+  final String phrase;
+
+  const RelaySyncDto({
+    required this.enabled,
+    required this.url,
+    required this.phrase,
+  });
+
+  @override
+  int get hashCode => enabled.hashCode ^ url.hashCode ^ phrase.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RelaySyncDto &&
           runtimeType == other.runtimeType &&
           enabled == other.enabled &&
+          url == other.url &&
           phrase == other.phrase;
 }
 

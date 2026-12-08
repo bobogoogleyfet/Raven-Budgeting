@@ -250,10 +250,15 @@ class _DateFieldState extends State<DateField> {
           onKey: (node, event) => _onKey(_dayFocus, null, _year, event),
           onChanged: (text) => _onSegment(text, width: 4, firstDigitCap: 9),
         ),
-        IconButton(
-          onPressed: _pick,
-          icon: const Icon(Icons.calendar_today_outlined),
-          tooltip: 'Pick a date',
+        // Out of the keyboard's way: anyone at a keyboard types the date, and
+        // a button here would be where Tab from the year, or Shift+Up from
+        // the store, landed instead of the date itself.
+        ExcludeFocusTraversal(
+          child: IconButton(
+            onPressed: _pick,
+            icon: const Icon(Icons.calendar_today_outlined),
+            tooltip: 'Pick a date',
+          ),
         ),
       ],
     );
@@ -293,6 +298,10 @@ class _Segment extends StatelessWidget {
       child: SizedBox(
         width: width,
         child: Focus(
+          // Only here to hear the keys on their way up from the field; the
+          // field is what takes the focus.
+          canRequestFocus: false,
+          skipTraversal: true,
           onKeyEvent: onKey,
           child: TextField(
             controller: controller,

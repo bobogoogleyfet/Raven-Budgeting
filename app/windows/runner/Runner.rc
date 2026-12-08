@@ -73,9 +73,9 @@ IDI_APP_ICON            ICON                    "resources\\app_icon.ico"
 #endif
 
 // The name Explorer and Task Manager show. The demo is a separate app, so it
-// says so here too; PACC_DEMO comes from --dart-define=PACC_DEMO=true, by way
+// says so here too; RAVEN_DEMO comes from --dart-define=RAVEN_DEMO=true, by way
 // of CMakeLists.txt.
-#if defined(PACC_DEMO)
+#if defined(RAVEN_DEMO)
 #define APP_NAME "Raven Demo"
 #else
 #define APP_NAME "Raven Budgeting"

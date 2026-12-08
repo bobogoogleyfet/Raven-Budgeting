@@ -1,0 +1,27 @@
+[package]
+name = "raven-cli"
+version = "0.1.0"
+description = "Headless CLI for Raven Budgeting. Debug tool and core/UI boundary enforcer."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "raven"
+path = "src/main.rs"
+
+[dependencies]
+raven-core.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+ureq.workspace = true
+# The relay answers its inbox listing in JSON.
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

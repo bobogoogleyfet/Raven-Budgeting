@@ -2,7 +2,9 @@
     <!-- Sockets. Sync over Wi-Fi is device-to-device on the local subnet and
          never talks to a server, but Android gates every socket — LAN or not —
          behind INTERNET, so this is what a UDP broadcast and a TCP connection
-         to the laptop in the next room both need. ACCESS_NETWORK_STATE is what
+         to the laptop in the next room both need. Online sync needs it too, to
+         reach the relay the books' owner runs (docs/relay.md), and so does
+         the quarterly download of the tax rates. ACCESS_NETWORK_STATE is what
          lets the app tell "no Wi-Fi" from "nothing answered", which is the
          difference between a normal state and something worth reporting. -->
     <uses-permission android:name="android.permission.INTERNET"/>
@@ -16,10 +18,17 @@
     <uses-permission
         android:name="android.permission.NEARBY_WIFI_DEVICES"
         android:usesPermissionFlags="neverForLocation"/>
+    <!-- The sync code is kept by flutter_secure_storage, sealed under a
+         Keystore key that cannot leave this phone; the backup rules keep it
+         out of backups, where it could neither be opened nor should be. The
+         plugin needs Android 6.0 (API 23), which Flutter's own minimum
+         (flutter.minSdkVersion, 24) already covers. -->
     <application
         android:label="${appLabel}"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules">
         <activity
             android:name=".MainActivity"
             android:exported="true"

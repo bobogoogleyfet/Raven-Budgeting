@@ -1,8 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
+<!-- No keychain-access-groups (Keychain Sharing): the sync code is kept in
+     the login keychain (usesDataProtectionKeychain: false, in
+     lib/src/sync/secret_store.dart), which a sandboxed app may use for its own
+     items without it. The entitlement would need a provisioning profile, tying
+     every build to one developer account and one Mac, for sharing with other
+     apps that this app does not do. -->
 <dict>
 	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.network.client</key>
 	<true/>
 </dict>
 </plist>

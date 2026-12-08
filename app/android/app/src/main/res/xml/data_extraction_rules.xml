@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What Android 12 and later may copy to a backup or a new phone.
+
+     Everything but the shared preferences, which hold only the sync code,
+     sealed by flutter_secure_storage under a key in this phone's Keystore.
+     That key never leaves the phone, so a copy restored elsewhere could not
+     be opened; and the code is not meant to travel in a backup anyway. A
+     restored phone joins again with the code from another device. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="." />
+    </device-transfer>
+</data-extraction-rules>

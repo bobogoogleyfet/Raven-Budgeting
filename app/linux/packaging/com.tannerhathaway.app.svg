@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- Placeholder until the app has a real icon: a raven in profile. -->
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="#2b3a55"/>
+  <path fill="#f4f1ea" d="M30 86c10-2 18-7 24-14 4-5 6-11 8-17 3-10 10-17 21-17 6 0 10 2 13 6l9 3-9 4c0 9-4 17-11 23l10 12h-8l-8-8c-6 4-13 6-21 7l-6 9h-7l4-9c-7 1-13 2-19 1z"/>
+  <circle cx="86" cy="45" r="2.6" fill="#2b3a55"/>
+</svg>

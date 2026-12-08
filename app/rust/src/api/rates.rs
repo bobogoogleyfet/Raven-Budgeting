@@ -11,8 +11,8 @@
 //! reports why it could not happen, and [`install_rate_workbook`] takes a
 //! workbook the user downloaded themselves.
 
-use accounting_core::repo::tax_areas;
-use accounting_core::service::rates as rates_service;
+use raven_core::repo::tax_areas;
+use raven_core::service::rates as rates_service;
 
 use crate::api::db;
 use crate::error::to_message;
@@ -78,7 +78,7 @@ pub async fn refresh_rates() -> Result<RefreshDto, String> {
     }
 
     let quarter = rates_service::wanted_quarter(today);
-    let url = accounting_core::rates::workbook_url(quarter);
+    let url = raven_core::rates::workbook_url(quarter);
     let bytes = match fetch(url.clone()).await {
         Ok(bytes) => bytes,
         Err(problem) => {
@@ -160,7 +160,7 @@ async fn fetch(url: String) -> Result<Vec<u8>, String> {
 /// Install a rate workbook the user fetched themselves, as this quarter's.
 ///
 /// The browser's way to a newer table, and a desktop's without a route out;
-/// the CLI's `pacc rates --file` is the same thing. `bytes` is the `.xlsx`
+/// the CLI's `raven rates --file` is the same thing. `bytes` is the `.xlsx`
 /// exactly as Utah publishes it; in a browser, [`refresh_rates`] names the URL.
 /// The core refuses a workbook that is not the current quarter's,
 /// and that refusal is thrown rather than reported: unlike a refresh this is

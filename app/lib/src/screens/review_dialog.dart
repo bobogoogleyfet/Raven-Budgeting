@@ -287,6 +287,9 @@ class _ReviewDialogState extends State<_ReviewDialog> {
           child: const Text('Save & Home'),
         ),
         FilledButton(
+          // Focused when the dialog opens, so from the keyboard Enter saves
+          // and Tab reaches the figures to correct first.
+          autofocus: true,
           // Named for the action, never "OK". This one is the default because
           // the form is already open and cleared behind the dialog: carrying
           // on is the cheaper of the two, and leaving is one tap either way.

@@ -8,12 +8,23 @@
 //! file handling has to be the frontend's job or it is nobody's. This module
 //! is that frontend's half of the boundary: it moves bytes across the bridge
 //! and does no merging, no crypto and no policy of its own.
+//!
+//! # The relay, and why there is no HTTP here
+//!
+//! A relay (`docs/relay.md`) is one more way for those same bytes to travel.
+//! This module gives the Dart side what it needs to use one — the mailbox and
+//! token a phrase names, a bundle only when there is something in it, and
+//! somewhere to keep the settings — and does none of the talking. Dart's own
+//! HTTP and WebSocket clients work in a browser and on every native target;
+//! a Rust client would need one answer per platform, and no answer at all in
+//! the browser build, which has no sockets to give it.
 
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use accounting_core::repo::settings;
-use accounting_core::service::sync as sync_service;
+use raven_core::repo::settings;
+use raven_core::service::sync as sync_service;
+use raven_core::sync::relay;
 
 use crate::api::db;
 use crate::error::to_message;
@@ -24,7 +35,7 @@ use crate::error::to_message;
 /// pairing starts, and a bundle still has to name the peer it was built for —
 /// that name is what a watermark is kept against. Parenthesised so it cannot
 /// collide with a real device name, which is always a uuid. The same constant,
-/// for the same reason, as the one in `accounting-cli`; nothing is ever
+/// for the same reason, as the one in `raven-cli`; nothing is ever
 /// *recorded* under it, see [`mark_delivered`].
 const UNPAIRED: &str = "(unpaired)";
 
@@ -113,6 +124,159 @@ pub async fn export_bundle(peer: Option<String>, phrase: String) -> Result<Vec<u
     sync_service::export_file(&db, &addressed_to, &phrase, now_millis()).map_err(to_message)
 }
 
+/// [`export_bundle`], or `None` when it is not worth sending.
+///
+/// For a push that runs on a timer — the relay's, every few minutes and a
+/// couple of seconds after each local change. Posting an empty bundle each
+/// time would fill the peer's inbox with envelopes it has to fetch, decrypt
+/// and delete to learn nothing. Nothing is marked as sent when this returns
+/// `None`, so nothing is skipped.
+///
+/// A bundle with nothing in it is still written in the two cases where it is
+/// the point, and is posted and marked like any other:
+///
+/// * to a peer this device has never delivered anything to — the first
+///   bundle after joining is what introduces this device, and one that was
+///   lost is written again ([`peers_never_sent_to`]);
+/// * to a peer that has sent changes since this device last sent it
+///   anything, a day or more ago — an acknowledgement, so that a device that
+///   never edits still says what it has received, and a bundle lost on the
+///   way to it is sent again (`docs/relay.md`, "Resending").
+///
+/// `None` too when this device has no peers: a timed push has nobody to send
+/// to until a device has joined and introduced itself.
+pub async fn export_bundle_if_changed(
+    peer: Option<String>,
+    phrase: String,
+) -> Result<Option<Vec<u8>>, String> {
+    let phrase = checked_phrase(phrase)?;
+    let db = db::locked()?;
+    let Some(peer) = resolve_peer(&db, peer)? else {
+        return Ok(None);
+    };
+    sync_service::export_file_if_changed(&db, &peer, &phrase, now_millis()).map_err(to_message)
+}
+
+/// The peers this device has never delivered a bundle to.
+///
+/// A peer listed here is owed a bundle even when there is nothing in it: the
+/// first bundle a device sends is what introduces it (`docs/relay.md`,
+/// "Joining"), and one that was lost has to be sent again rather than waiting
+/// for the next change made here. [`export_bundle_if_changed`] already
+/// writes one for these; [`export_bundle`] always does. A peer leaves the
+/// list once [`mark_delivered`] has recorded a bundle to it, an empty one
+/// included.
+pub async fn peers_never_sent_to() -> Result<Vec<String>, String> {
+    let db = db::locked()?;
+    sync_service::peers_never_sent_to(&db).map_err(to_message)
+}
+
+/// One device this one syncs with, as a list of devices shows it.
+pub struct PeerSummaryDto {
+    /// Its name within the sync group: the uuid it minted for itself.
+    pub device: String,
+    /// When a bundle from it was last applied here, in milliseconds since the
+    /// epoch. `None` if never — or not since this release began recording it.
+    pub last_received_millis: Option<i64>,
+    /// When this device last handed it a bundle, in milliseconds since the
+    /// epoch, on the clock that bundle was stamped with. `None` likewise.
+    pub last_sent_millis: Option<i64>,
+}
+
+/// Every device this one syncs with, and when it last heard from and wrote to
+/// each. For a "devices" list, where one that has gone quiet can be seen and
+/// forgotten.
+pub async fn peer_summaries() -> Result<Vec<PeerSummaryDto>, String> {
+    let db = db::locked()?;
+    let millis = |m: Option<u64>| m.map(|m| i64::try_from(m).unwrap_or(i64::MAX));
+    Ok(sync_service::peer_summaries(&db)
+        .map_err(to_message)?
+        .into_iter()
+        .map(|peer| PeerSummaryDto {
+            device: peer.device,
+            last_received_millis: millis(peer.last_received_millis),
+            last_sent_millis: millis(peer.last_sent_millis),
+        })
+        .collect())
+}
+
+/// Stop syncing with a device — one that was lost, sold or reset — and forget
+/// what was recorded about it. Nothing more is sent to it; what it already
+/// contributed stays. A device that still holds the phrase can come back by
+/// joining again, or simply by sending, which records it afresh.
+///
+/// `false` when no such device was known, which is not an error: forgetting
+/// twice is forgetting once.
+pub async fn forget_peer(device: String) -> Result<bool, String> {
+    let db = db::locked()?;
+    sync_service::forget_peer(&db, &device).map_err(to_message)
+}
+
+/// Where a sync group's bundles wait on a relay, and the right to read them.
+///
+/// Both come from the pairing phrase (`docs/relay.md`), worked out here so
+/// that every device derives them identically; the Dart side only puts them
+/// in URLs and headers. The token is a secret — anybody holding it with the
+/// mailbox can read and delete everything waiting for the group — so it goes
+/// in an `Authorization` header and nowhere else, never a log line.
+pub struct RelayCredentialsDto {
+    /// 32 lowercase hex characters: the path segment after `/v1/`.
+    pub mailbox: String,
+    /// 64 lowercase hex characters: `Authorization: Bearer {token}`, and the
+    /// `bearer.{token}` subprotocol of a watch socket.
+    pub token: String,
+}
+
+/// The relay mailbox and token a pairing phrase names.
+///
+/// Slow on purpose — it is the same Argon2id the bundle key uses — so the
+/// app works it out once per phrase and keeps the answer, rather than once
+/// per request. It touches no database, and needs none open.
+///
+/// Takes only a generated phrase in its canonical spelling — what
+/// [`new_relay_phrase`] and [`normalise_relay_phrase`] return — and refuses
+/// anything else, the user's own spelling of a valid phrase included. That
+/// same string has to seal and open every bundle, and sealing takes a phrase
+/// byte for byte; quietly accepting another spelling here would find the
+/// mailbox and then fail to open what is in it.
+pub async fn relay_credentials(phrase: String) -> Result<RelayCredentialsDto, String> {
+    let credentials = relay::credentials(&phrase).map_err(to_message)?;
+    Ok(RelayCredentialsDto {
+        mailbox: credentials.mailbox,
+        token: credentials.token,
+    })
+}
+
+/// A fresh phrase for a relay: six words drawn at random from the EFF's
+/// large wordlist, joined with hyphens, about 77 bits.
+///
+/// The only way a relay phrase should come into being. On a relay the phrase
+/// alone opens the mailbox — there is no file to hand over as well — so one
+/// a person made up is a mailbox somebody else can find. Shown once on the
+/// device that invites, and typed (or scanned) on the one that joins.
+pub async fn new_relay_phrase() -> String {
+    relay::new_phrase()
+}
+
+/// Whether this could be a generated relay phrase, in any spelling a person
+/// might retype it in: any case, spaces or hyphens between the words.
+///
+/// For live feedback in a text field. Before using what was typed for
+/// anything, put it through [`normalise_relay_phrase`].
+pub async fn is_relay_phrase(phrase: String) -> bool {
+    relay::is_relay_phrase(&phrase)
+}
+
+/// The one spelling of a relay phrase someone retyped, or why it is not one.
+///
+/// Call it once, where the phrase is entered, and use the result for
+/// everything after — the credentials, every bundle sealed or opened, and the
+/// stored setting. A phrase in capitals must open what its lowercase original
+/// sealed, and only the same string does.
+pub async fn normalise_relay_phrase(phrase: String) -> Result<String, String> {
+    relay::normalise_phrase(&phrase).map_err(to_message)
+}
+
 /// Build the sealed file a device with nothing of its own joins from: every
 /// record here, addressed to nobody.
 ///
@@ -144,7 +308,11 @@ pub async fn export_for_new_device(phrase: String) -> Result<Vec<u8>, String> {
 /// real device's watermark stayed empty. The first bundle of a pairing is
 /// simply sent again after the reply comes back, which costs one re-send and
 /// no correctness.
-pub async fn mark_delivered(peer: Option<String>, phrase: String, bytes: Vec<u8>) -> Result<(), String> {
+pub async fn mark_delivered(
+    peer: Option<String>,
+    phrase: String,
+    bytes: Vec<u8>,
+) -> Result<(), String> {
     let phrase = checked_phrase(phrase)?;
     let db = db::locked()?;
     let Some(peer) = resolve_peer(&db, peer)? else {
@@ -192,66 +360,139 @@ pub async fn can_join() -> Result<Option<String>, String> {
         .map(|refused| refused.to_string()))
 }
 
-/// Whether this device syncs over the local network, and the phrase it uses.
-pub struct LanSyncDto {
-    /// Off until somebody turns it on. Discovery broadcasts this device's
-    /// existence to every machine on the Wi-Fi, which is not something to
-    /// start on a user's behalf.
+/// Whether this device syncs through a relay, where, and — where the database
+/// is the only place to keep it — with what phrase.
+pub struct RelaySyncDto {
+    /// Off until somebody turns it on: it sends this device's (sealed)
+    /// changes to a server somebody chose, which is theirs to decide.
     pub enabled: bool,
-    /// Empty until a pairing phrase has been set. Kept so the exchange can
-    /// happen without a human present — see [`set_lan_sync`].
+    /// The relay's base URL, without a trailing slash. Empty until set.
+    pub url: String,
+    /// The pairing phrase as this database holds it, which is only where the
+    /// app keeps it when it has nowhere better: see [`set_relay_phrase`].
+    /// Empty when the database holds none — on a phone or a computer, once
+    /// the phrase is in the system's secure storage, that is always.
+    ///
+    /// Whatever is stored, so it may be a phrase an older release let
+    /// somebody type, which the relay will refuse; [`is_relay_phrase`] says
+    /// which.
     pub phrase: String,
 }
 
-/// What this device has been told about syncing over the local network.
-pub async fn lan_sync() -> Result<LanSyncDto, String> {
+/// What this device has been told about syncing through a relay.
+pub async fn relay_sync() -> Result<RelaySyncDto, String> {
     let db = db::locked()?;
-    let enabled = settings::get(&db, LAN_ENABLED_KEY).map_err(to_message)?;
-    let phrase = settings::get(&db, LAN_PHRASE_KEY).map_err(to_message)?;
-    Ok(LanSyncDto {
-        // Anything that is not exactly the stored "1" is off, including a row
-        // some future version wrote in another shape. Off is the safe reading
-        // of a value this release does not understand: it broadcasts nothing.
+    let enabled = settings::get(&db, RELAY_ENABLED_KEY).map_err(to_message)?;
+    let url = settings::get(&db, RELAY_URL_KEY).map_err(to_message)?;
+    let phrase = settings::get(&db, PHRASE_KEY).map_err(to_message)?;
+    Ok(RelaySyncDto {
+        // Off unless exactly "1": off is the safe reading of a value this
+        // release does not understand.
         enabled: enabled.as_deref() == Some("1"),
+        url: url.unwrap_or_default(),
         phrase: phrase.unwrap_or_default(),
     })
 }
 
-/// Remember whether to sync over the local network, and with what phrase.
+/// Remember whether to sync through a relay, and which one.
 ///
-/// # Why the phrase is stored at all
+/// The phrase is not here: where it is kept is the app's business rather than
+/// the database's ([`set_relay_phrase`]), so whether one is held cannot be
+/// checked from here either. The app turns this on only with a generated
+/// phrase in hand, having just used it.
 ///
-/// Everywhere else in this app the phrase is typed and forgotten, because
-/// everywhere else a human is present at the moment a file is written. An
-/// automatic exchange has nobody to ask: a receipt entered on the phone has to
-/// reach the laptop while the laptop's owner is asleep, and a phrase held only
-/// in memory would mean re-typing it on both devices after every restart —
-/// which is the same as the feature not existing.
-///
-/// It goes in `app_setting`, in the same database file as the ledger it
-/// protects. That sounds worse than it is: the phrase seals bundles *in
-/// transit*, and anybody who can read this table can already read every
-/// receipt in the file next to it, so storing it here gives an attacker
-/// nothing they did not already have. What it must never do is travel —
-/// `app_setting` is not a synced entity, so it cannot.
-///
-/// Enabling with an empty phrase is refused rather than saved: the switch
-/// would read as on while nothing could ever be sealed, and the failure would
-/// only show up as silence.
-pub async fn set_lan_sync(enabled: bool, phrase: String) -> Result<(), String> {
-    if enabled {
-        checked_phrase(phrase.clone())?;
-    }
+/// Enabling needs a URL that is plainly a web address; without one the switch
+/// would read as on while nothing could ever be sent, a failure that only
+/// shows as silence.
+pub async fn set_relay_sync(enabled: bool, url: String) -> Result<(), String> {
+    let url = checked_relay_url(&url, enabled)?;
     let db = db::locked()?;
-    settings::set(&db, LAN_ENABLED_KEY, if enabled { "1" } else { "0" }).map_err(to_message)?;
-    settings::set(&db, LAN_PHRASE_KEY, &phrase).map_err(to_message)
+    // One transaction would be tidier, but each write is a single row and a
+    // half-applied pair is still a valid setting: at worst the switch is off
+    // with the new URL in place.
+    settings::set(&db, RELAY_URL_KEY, &url).map_err(to_message)?;
+    settings::set(&db, RELAY_ENABLED_KEY, if enabled { "1" } else { "0" }).map_err(to_message)
 }
 
-/// The `app_setting` key holding whether local-network sync is on.
-const LAN_ENABLED_KEY: &str = "sync.lan.enabled";
+/// Keep the pairing phrase in this database, or with `None` take it out.
+///
+/// # Only where there is nowhere better
+///
+/// An automatic exchange has nobody present to type the phrase, so it has to
+/// be kept somewhere. On a phone or a computer that is the operating system's
+/// secure storage — the Keychain, the Android Keystore, the Windows
+/// credential store, the Secret Service on Linux — which the Dart side owns,
+/// and from where it hands the phrase to every call here that seals or opens
+/// a bundle. Nothing here keeps it then, so a copy of the database (`raven
+/// backup`, a backup of the computer) does not carry the key to the budget's
+/// mailbox.
+///
+/// A browser has no such storage, and a computer without a keyring service
+/// may not either; there, and only there, the phrase lives here, in
+/// `app_setting`, which never syncs. `None` is how the app clears it once it
+/// has moved the phrase somewhere better.
+///
+/// A phrase given here must be a generated one ([`new_relay_phrase`]), in any
+/// spelling [`normalise_relay_phrase`] accepts; it is stored in canonical form,
+/// so what is read back is exactly what the credentials and every bundle key
+/// must be derived from.
+pub async fn set_relay_phrase(phrase: Option<String>) -> Result<(), String> {
+    let phrase = phrase
+        .map(|p| relay::normalise_phrase(&p).map_err(to_message))
+        .transpose()?;
+    let db = db::locked()?;
+    match phrase {
+        Some(phrase) => settings::set(&db, PHRASE_KEY, &phrase).map_err(to_message),
+        None => settings::remove(&db, PHRASE_KEY).map_err(to_message),
+    }
+}
 
-/// The `app_setting` key holding the pairing phrase for automatic exchanges.
-const LAN_PHRASE_KEY: &str = "sync.lan.phrase";
+/// A relay URL as it is stored: trimmed, without a trailing slash, and
+/// reachable under the transport rule (`docs/relay.md`, *Transport*).
+///
+/// The rule is the core's (`relay::checked_relay_url`), so the app and the
+/// CLI cannot drift apart on it: `https://`, or plain `http://` only to this
+/// machine — the bearer token travels in a header, and anybody who reads it
+/// off the network can empty the mailbox. Empty is allowed while off, so a
+/// person can clear the field.
+fn checked_relay_url(url: &str, enabled: bool) -> Result<String, String> {
+    let url = url.trim();
+    if url.is_empty() && !enabled {
+        return Ok(String::new());
+    }
+    relay::checked_relay_url(url).map_err(to_message)
+}
+
+/// Remove the relay key an older release kept in this database.
+///
+/// The relay key opens new mailboxes on the owner's relay (`docs/relay.md`,
+/// *Claiming a mailbox takes the relay key*), and it is needed for that one
+/// request only. The app now asks for it when a claim is due, sends it in that
+/// request's header and forgets it; older releases kept it in `app_setting`,
+/// where every copy of the database carried it. The app calls this at
+/// start-up so that copy goes. Removing a key that is not there is fine.
+pub async fn forget_relay_claim_key() -> Result<(), String> {
+    let db = db::locked()?;
+    settings::remove(&db, OLD_CLAIM_KEY_KEY).map_err(to_message)
+}
+
+/// The `app_setting` key holding the pairing phrase, where the app keeps it in
+/// the database at all ([`set_relay_phrase`]).
+///
+/// Named for the local network because that came first, and kept under that
+/// name so a device that already stored its phrase still finds it, until the
+/// app moves it.
+const PHRASE_KEY: &str = "sync.lan.phrase";
+
+/// The `app_setting` key holding whether relay sync is on.
+const RELAY_ENABLED_KEY: &str = "sync.relay.enabled";
+
+/// The `app_setting` key holding the relay's base URL.
+const RELAY_URL_KEY: &str = "sync.relay.url";
+
+/// The `app_setting` key older releases kept the relay key under, which
+/// [`forget_relay_claim_key`] clears. Nothing writes it any more.
+const OLD_CLAIM_KEY_KEY: &str = "sync.relay.claim_key";
 
 /// One merge outcome, in the shape a screen can read.
 ///
@@ -280,10 +521,7 @@ fn rendered(applied: sync_service::Applied) -> AppliedDto {
 ///
 /// `None` out means this database has no peers yet, which is not an error —
 /// it is what the first export of a pairing looks like.
-fn resolve_peer(
-    db: &accounting_core::db::Db,
-    peer: Option<String>,
-) -> Result<Option<String>, String> {
+fn resolve_peer(db: &raven_core::db::Db, peer: Option<String>) -> Result<Option<String>, String> {
     match peer.filter(|p| !p.trim().is_empty()) {
         Some(peer) => Ok(Some(peer)),
         None => sync_service::default_peer(db).map_err(to_message),
@@ -336,4 +574,48 @@ fn now_millis() -> u64 {
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
 fn now_millis() -> u64 {
     crate::browser::now_millis()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_relay_url_is_stored_without_its_trailing_slash() {
+        assert_eq!(
+            checked_relay_url(" https://relay.example.dev/ ", true).as_deref(),
+            Ok("https://relay.example.dev")
+        );
+    }
+
+    #[test]
+    fn a_relay_cannot_be_switched_on_without_a_web_address() {
+        assert!(checked_relay_url("", true).is_err());
+        assert!(checked_relay_url("relay.example.dev", true).is_err());
+        assert!(checked_relay_url("ftp://relay.example.dev", false).is_err());
+    }
+
+    #[test]
+    fn plain_http_is_only_for_a_relay_on_this_machine() {
+        assert_eq!(
+            checked_relay_url("http://localhost:8787/", true).as_deref(),
+            Ok("http://localhost:8787")
+        );
+        assert!(checked_relay_url("http://[::1]:8787", true).is_ok());
+        assert!(checked_relay_url("http://127.0.0.1:8787", false).is_ok());
+        for remote in [
+            "http://relay.example.dev",
+            "http://localhost.evil.com",
+            "http://localhost@evil.com",
+            "http://192.168.1.20:8787",
+        ] {
+            assert!(checked_relay_url(remote, true).is_err(), "{remote}");
+            assert!(checked_relay_url(remote, false).is_err(), "{remote}");
+        }
+    }
+
+    #[test]
+    fn the_address_can_be_cleared_while_the_relay_is_off() {
+        assert_eq!(checked_relay_url("  ", false).as_deref(), Ok(""));
+    }
 }

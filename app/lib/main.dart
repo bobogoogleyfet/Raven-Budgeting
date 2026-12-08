@@ -1,14 +1,16 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
-import 'src/api.dart' show homeLocation, refreshRates;
+import 'src/api.dart' show homeLocation, localEdits, refreshRates;
 import 'src/browser/browser.dart';
 import 'src/destinations.dart';
 import 'src/rust/api/db.dart';
 import 'src/screens/blocked_screen.dart';
 import 'src/screens/budget_screen.dart';
+import 'src/screens/entry_help_screen.dart';
 import 'src/screens/entry_screen.dart';
 import 'src/screens/expenses_screen.dart';
 import 'src/screens/home_area_form.dart';
@@ -16,18 +18,20 @@ import 'src/screens/inbox_screen.dart';
 import 'src/screens/settings_screen.dart';
 import 'src/screens/home_screen.dart';
 import 'src/shell.dart';
-import 'src/sync/lan_sync.dart';
 import 'src/sync/redraw.dart';
+import 'src/sync/relay_sync.dart';
 import 'src/theme.dart';
+import 'src/widgets/shift_arrow_navigation.dart';
 
-/// Whether this build is the demo: `--dart-define=PACC_DEMO=true`, which is
-/// what `scripts/demo.sh` passes.
+/// Whether this build is the demo: `--dart-define=RAVEN_DEMO=true`, which is
+/// what `scripts/demo.sh` passes, or any debug build — so `flutter run` opens
+/// sample data and can never open, or install over, the real books.
 ///
 /// The demo is a separate app rather than a mode of this one, and this is the
 /// flag every layer keys on — the Android package, the Linux and Windows
 /// window, the Apple bundle, and here the database — so that no build can be
 /// the demo to one of them and the real app to another.
-const bool isDemo = bool.fromEnvironment('PACC_DEMO');
+const bool isDemo = bool.fromEnvironment('RAVEN_DEMO') || kDebugMode;
 
 Future<void> main() async {
   try {
@@ -62,13 +66,13 @@ Future<void> _start() async {
   await startRust();
 
   // Null on desktop and in a browser, for different reasons: desktop resolves
-  // the path in Rust so the app and `pacc` share one database, and a browser
+  // the path in Rust so the app and `raven` share one database, and a browser
   // has no directory at all — Rust opens its database by name inside the
   // origin's storage. See `appDataDirectory` for the phones.
   final String? appData = await appDataDirectory();
 
   // The demo never resolves to the real database on desktop: it has a
-  // directory of its own beside the real one, and ignores $PACC_DB (see
+  // directory of its own beside the real one, and ignores $RAVEN_DB (see
   // `database_path` in rust/src/api/db.rs).
   final String path = await openDatabase(appDataDir: appData, demo: isDemo);
   // First run asks where the user lives before anything else.
@@ -107,20 +111,21 @@ Future<void> _start() async {
     }());
   }
 
-  // Started before the first frame so a device that was told to sync is
-  // already announcing itself by the time anybody looks at a screen, and so
-  // whatever the other device did while this one was closed is on its way in.
-  // Not awaited, for the same reason the rate refresh is not: a Wi-Fi that
-  // will not carry a broadcast must cost nothing at launch, and the settings
-  // screen reports whatever went wrong.
-  //
-  // Never started in a browser, which has no sockets to broadcast on or
-  // listen with. The object still exists, because the app hangs its redraws
-  // off it; left unloaded it is switched off and does nothing.
-  final lan = LanSync();
-  if (!kIsWeb) unawaited(lan.load());
+  // Sync, on every platform including the browser. Off until somebody sets
+  // it up or joins; once on, it needs nobody. Started before the first frame
+  // so whatever the other devices did while this one was closed is already
+  // on its way in, and not awaited: the settings screen reports whatever
+  // went wrong.
+  final relay = RelaySync();
+  unawaited(relay.load());
 
-  runApp(AccountingApp(databasePath: path, configured: configured, lan: lan));
+  runApp(
+    AccountingApp(
+      databasePath: path,
+      configured: configured,
+      relay: relay,
+    ),
+  );
 }
 
 class AccountingApp extends StatefulWidget {
@@ -128,15 +133,15 @@ class AccountingApp extends StatefulWidget {
     super.key,
     required this.databasePath,
     required this.configured,
-    required this.lan,
+    required this.relay,
   });
 
   final String databasePath;
 
-  /// Exchanging changes with the other device over Wi-Fi. Owned here rather
-  /// than by the settings screen: it has to keep running while the user is
-  /// entering an expense, which is precisely when it has something to send.
-  final LanSync lan;
+  /// Keeping the other devices up to date. Owned here rather than by the
+  /// settings screen: it has to keep running while the user is entering an
+  /// expense, which is precisely when it has something to send.
+  final RelaySync relay;
 
   /// Whether the app has been told where home is. Until it has, there is
   /// nothing worth showing: every receipt entered would record no tax.
@@ -159,23 +164,44 @@ class _AccountingAppState extends State<AccountingApp> {
   /// refresh hook would be four hooks that each have to remember to fire.
   int _dataVersion = 0;
 
+  /// The Expenses screen's month, sort and filters, kept here so they outlive
+  /// the screen: it is rebuilt on every visit and after every change to the
+  /// data, and the reader's place should not be.
+  final ExpensesView _expensesView = ExpensesView();
+
   /// Bumped by an exchange that brought something in, so a screen showing a
   /// list is rebuilt when a receipt lands from the other device.
-  late final SyncRedraws _redraws = SyncRedraws(widget.lan.state);
+  late final SyncRedraws _redraws =
+      SyncRedraws([widget.relay.state]);
+
+  /// Coming back to the foreground is when a phone has missed things: its
+  /// socket was dropped while it slept.
+  late final AppLifecycleListener _lifecycle =
+      AppLifecycleListener(onResume: widget.relay.resumed);
 
   @override
   void initState() {
     super.initState();
     _redraws.addListener(_onSynced);
+    localEdits.addListener(_onEdited);
+    _lifecycle;
   }
 
   @override
   void dispose() {
+    _lifecycle.dispose();
+    localEdits.removeListener(_onEdited);
     _redraws
       ..removeListener(_onSynced)
       ..dispose();
     super.dispose();
   }
+
+  /// Something was written on this device — by any screen, since every write
+  /// goes through `api.dart`, which counts them. Sync waits a moment before
+  /// doing anything, so three receipts filed with "Save & New" are one
+  /// exchange rather than three.
+  void _onEdited() => widget.relay.nudge();
 
   void _onSynced() {
     if (mounted) setState(() => _dataVersion++);
@@ -196,6 +222,8 @@ class _AccountingAppState extends State<AccountingApp> {
       debugShowCheckedModeBanner: !isDemo,
       theme: lightTheme(),
       darkTheme: darkTheme(),
+      // Around the navigator, so it reaches every screen and dialog.
+      builder: (context, child) => ShiftArrowNavigation(child: child!),
       home: _configured
           ? AppShell(
               key: _shell,
@@ -224,14 +252,13 @@ class _AccountingAppState extends State<AccountingApp> {
     return switch (destination) {
       Destination.home =>
         HomeScreen(onSetBudget: _goToBudget, onOpenBudgets: _goToBudget),
-      Destination.expenses => const ExpensesScreen(),
+      Destination.expenses => ExpensesScreen(view: _expensesView),
       Destination.budget => const BudgetScreen(),
       Destination.inbox => const InboxScreen(),
-      // In a browser the path is a name inside IndexedDB that nobody can open,
-      // and there is no local network to sync over.
+      // In a browser the path is a name inside IndexedDB that nobody can open.
       Destination.settings => SettingsScreen(
           databasePath: kIsWeb ? null : widget.databasePath,
-          lan: kIsWeb ? null : widget.lan,
+          relay: widget.relay,
         ),
     };
   }
@@ -251,21 +278,38 @@ class _AccountingAppState extends State<AccountingApp> {
     final bool? goHome = await Navigator.of(context).push<bool>(
       MaterialPageRoute<bool>(
         fullscreenDialog: true,
-        builder: (context) => Scaffold(
-          appBar: AppBar(title: const Text('New expense')),
-          body: EntryScreen(onSaved: () => saved = true),
-        ),
+        builder: (context) {
+          void help() => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const EntryHelpScreen(),
+                ),
+              );
+          // F1 as well as the button, so help is a key away from any field.
+          return CallbackShortcuts(
+            bindings: {const SingleActivator(LogicalKeyboardKey.f1): help},
+            child: Scaffold(
+              appBar: AppBar(
+                title: const Text('New expense'),
+                actions: [
+                  IconButton(
+                    onPressed: help,
+                    icon: const Icon(Icons.help_outline),
+                    tooltip: 'Help (F1)',
+                  ),
+                ],
+              ),
+              body: EntryScreen(onSaved: () => saved = true),
+            ),
+          );
+        },
       ),
     );
     // Before the destination changes, so whichever screen lands is already
     // showing the receipt that was just filed rather than the list from
     // before it.
     if (saved) {
+      // The other devices hear of it from the write itself: see [_onEdited].
       setState(() => _dataVersion++);
-      // The same signal the screens reload on, sent to the other device. It
-      // waits a second before doing anything, so filing three receipts with
-      // "Save & New" is one exchange rather than three.
-      widget.lan.nudge();
     }
     // The form pops `true` when the user chose "Save & Home". Dismissing it any
     // other way — the close button, Back, the system gesture — returns null and

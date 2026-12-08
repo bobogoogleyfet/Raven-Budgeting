@@ -2,8 +2,8 @@
 
 use chrono::NaiveDate;
 
-use accounting_core::repo::transactions::{self, TxnFilter, TxnSort};
-use accounting_core::{CategoryId, MerchantId, TxnId};
+use raven_core::repo::transactions::{self, TxnFilter, TxnSort};
+use raven_core::{CategoryId, MerchantId, TxnId};
 
 use crate::api::db;
 use crate::error::to_message;
@@ -89,6 +89,9 @@ fn build_filter(
 /// applied before a sort would order whichever fifty happened to come back,
 /// which is a different page from the first fifty of the ordered set — and an
 /// offset into that would be a page of nothing in particular.
+// One argument per filter rather than a struct: a struct would change the
+// generated Dart binding, which only flutter_rust_bridge_codegen may write.
+#[allow(clippy::too_many_arguments)]
 pub async fn list_transactions(
     limit: u32,
     offset: Option<u32>,
@@ -103,7 +106,14 @@ pub async fn list_transactions(
         limit: Some(limit as usize),
         // Absent and zero are the same page, so the first page need not say so.
         offset: offset.map(|n| n as usize),
-        ..build_filter(from, to, category_ids, merchant_ids, include_no_merchant, sort)?
+        ..build_filter(
+            from,
+            to,
+            category_ids,
+            merchant_ids,
+            include_no_merchant,
+            sort,
+        )?
     };
 
     let db = db::locked()?;
@@ -145,7 +155,14 @@ pub async fn transaction_totals(
     // Sort left at its default: the order of rows cannot change what they add
     // up to, and asking the screen for one it does not need would be a
     // parameter that could only ever be wrong.
-    let filter = build_filter(from, to, category_ids, merchant_ids, include_no_merchant, None)?;
+    let filter = build_filter(
+        from,
+        to,
+        category_ids,
+        merchant_ids,
+        include_no_merchant,
+        None,
+    )?;
 
     let db = db::locked()?;
     let totals = transactions::totals(&db, &filter).map_err(to_message)?;

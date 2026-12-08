@@ -2,7 +2,7 @@
 #
 # Build a throwaway demo database and open the app on it.
 #
-# Everything here goes through `pacc`, the same CLI a user has, so the demo is
+# Everything here goes through `raven`, the same CLI a user has, so the demo is
 # the real core doing real arithmetic — the only fiction is that the receipts
 # never happened. Nothing touches the database the app normally opens: the demo
 # lives under a path of its own and is rebuilt from nothing on every run.
@@ -18,16 +18,16 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # Outside the repository on purpose. This is regenerated on every run and is
 # nobody's working copy, and `.gitignore` has no rule that would stop a stray
-# `pacc.db` being committed.
+# `raven.db` being committed.
 #
-# Named for the user, because /tmp is shared: a bare /tmp/pacc-demo is a
+# Named for the user, because /tmp is shared: a bare /tmp/raven-demo is a
 # fixed path any account on the machine can create first, and then this script
 # either cannot write to it or writes a demo into someone else's directory.
-DEMO_DIR="${PACC_DEMO_DIR:-${TMPDIR:-/tmp}/pacc-demo-$(id -u)}"
-DEMO_DB="$DEMO_DIR/pacc.db"
+DEMO_DIR="${RAVEN_DEMO_DIR:-${TMPDIR:-/tmp}/raven-demo-$(id -u)}"
+DEMO_DB="$DEMO_DIR/raven.db"
 
 # The demo's own package, beside the real app rather than over it: the
-# `--dart-define=PACC_DEMO=true` below is what gives the build this id (see
+# `--dart-define=RAVEN_DEMO=true` below is what gives the build this id (see
 # android/app/build.gradle.kts). Installing a demo as com.tannerhathaway.app
 # replaces the real app and deletes the real database a few lines further down.
 ANDROID_PKG=com.tannerhathaway.app.demo
@@ -48,14 +48,14 @@ done
 MONTH="${TODAY%-*}"        # YYYY-MM
 DAY="${TODAY##*-}"; DAY=$((10#$DAY))
 
-# The release binary. Debug `pacc` is fine for a handful of commands and far
+# The release binary. Debug `raven` is fine for a handful of commands and far
 # too slow for the few hundred this makes.
-PACC="$REPO/target/release/pacc"
-if [ ! -x "$PACC" ]; then
-  echo "==> building pacc"
-  cargo build --manifest-path "$REPO/Cargo.toml" -p accounting-cli --release
+RAVEN="$REPO/target/release/raven"
+if [ ! -x "$RAVEN" ]; then
+  echo "==> building raven"
+  cargo build --manifest-path "$REPO/Cargo.toml" -p raven-cli --release
 fi
-pacc() { "$PACC" --db "$DEMO_DB" "$@"; }
+raven() { "$RAVEN" --db "$DEMO_DB" "$@"; }
 
 # ---------------------------------------------------------------------------
 # Deterministic variation
@@ -90,17 +90,17 @@ echo "==> building a demo database at $DEMO_DB"
 # somebody else owns.
 if [ -e "$DEMO_DIR" ] && ! rm -rf "$DEMO_DIR" 2>/dev/null; then
   echo "cannot clear $DEMO_DIR — it exists and is not yours ($(stat -c '%U' "$DEMO_DIR"))." >&2
-  echo "remove it, or set PACC_DEMO_DIR to somewhere you own." >&2
+  echo "remove it, or set RAVEN_DEMO_DIR to somewhere you own." >&2
   exit 1
 fi
 mkdir -p "$DEMO_DIR"
-pacc init >/dev/null
+raven init >/dev/null
 
 # A published Utah jurisdiction rather than a flat percentage. Adopting one
 # brings the reduced grocery rate and the restaurant rate with it, which is
 # half of what this app is for — and it is what clears the app's first-run
 # form, which fires on a home location still sitting at 0%.
-pacc location --name "Salt Lake City" --home >/dev/null
+raven location --name "Salt Lake City" --home >/dev/null
 
 # ---------------------------------------------------------------------------
 # Budgets
@@ -111,8 +111,8 @@ pacc location --name "Salt Lake City" --home >/dev/null
 # is what puts the "Set aside" button on the row.
 # ---------------------------------------------------------------------------
 echo "==> setting budgets"
-set_monthly() { pacc budget set --category "$1" --amount "$2" --start "$FIRST" >/dev/null; }
-set_yearly()  { pacc budget set --category "$1" --amount "$2" --period yearly --start "$FIRST" >/dev/null; }
+set_monthly() { raven budget set --category "$1" --amount "$2" --start "$FIRST" >/dev/null; }
+set_yearly()  { raven budget set --category "$1" --amount "$2" --period yearly --start "$FIRST" >/dev/null; }
 
 set_monthly "Bills/Rent"              1650
 set_monthly "Bills/Electric"           135
@@ -141,7 +141,7 @@ set_yearly  "Savings/Emergency Fund"  3600
 # History
 # ---------------------------------------------------------------------------
 echo "==> recording receipts"
-add() { pacc add "$@" >/dev/null; }
+add() { raven add "$@" >/dev/null; }
 d() { printf '%s-%02d' "$1" "$2"; }   # a date in month $1, day $2
 
 TXNS=0
@@ -199,6 +199,14 @@ for M in "${MONTHS[@]}"; do
   # The rest of the everyday.
   upto 6  && { add --date "$(d "$M" 6)"  --merchant "$(pick Target Walmart)" --category "Frequent/Household" --total "$(amount 18 74)"; TXNS=$((TXNS+1)); }
   upto 9  && { add --date "$(d "$M" 9)"  --merchant "$(pick Walgreens CVS)"  --category "Frequent/Toiletries" --total "$(amount 12 38)"; TXNS=$((TXNS+1)); }
+  # Toiletries is also over in the current month, from the first of it. It is
+  # one of the smallest budgets, small enough that the home screen's ring would
+  # fold it into "Other" — except that it never folds one that is over, and the
+  # demo should show that happening.
+  if [ $CURRENT -eq 1 ]; then
+    add --date "$(d "$M" 1)" --merchant "Ulta Beauty" --category "Frequent/Toiletries" --total 52.17
+    TXNS=$((TXNS+1))
+  fi
   upto 4  && { add --date "$(d "$M" 4)"  --merchant "VASA Fitness"           --category "Quality of Life/Fitness" --total 45.00; TXNS=$((TXNS+1)); }
   upto 15 && { add --date "$(d "$M" 15)" --merchant "$(pick Amazon eBay)"    --category "Quality of Life/Hobbies" --total "$(amount 14 62)"; TXNS=$((TXNS+1)); }
   upto 24 && { add --date "$(d "$M" 24)" --merchant "Megaplex Theatres"      --category "Quality of Life/Entertainment" --total "$(amount 16 58)"; TXNS=$((TXNS+1)); }
@@ -247,7 +255,7 @@ pending() { local c; for c in "${PENDING[@]}"; do [ "$c" = "$1" ] && return 0; d
 for M in "${MONTHS[@]}"; do
   for CAT in "${FUNDS[@]}"; do
     [ "$M" = "$MONTH" ] && pending "$CAT" && continue
-    pacc budget contribute --category "$CAT" --month "$M" >/dev/null
+    raven budget contribute --category "$CAT" --month "$M" >/dev/null
   done
 done
 
@@ -259,7 +267,7 @@ done
 # later" path — so the Inbox opens with real work in it.
 # ---------------------------------------------------------------------------
 echo "==> leaving a few things to categorize"
-inbox() { pacc quick-add "$2" --merchant "$1" --date "$3" >/dev/null; TXNS=$((TXNS+1)); }
+inbox() { raven quick-add "$2" --merchant "$1" --date "$3" >/dev/null; TXNS=$((TXNS+1)); }
 [ $DAY -ge 2 ] && inbox "Harmons"      47.31 "$(d "$MONTH" 2)"
 [ $DAY -ge 5 ] && inbox "Maverik"      52.08 "$(d "$MONTH" 5)"
 [ $DAY -ge 6 ] && inbox "Home Depot"   88.64 "$(d "$MONTH" 6)"
@@ -268,27 +276,27 @@ inbox() { pacc quick-add "$2" --merchant "$1" --date "$3" >/dev/null; TXNS=$((TX
 echo
 echo "    $TXNS transactions across ${#MONTHS[@]} months, $FIRST to $MONTH"
 echo
-echo "    Budget      Restaurants is over; Rent is behind, because it is not paid yet"
+echo "    Budget      Restaurants and Toiletries are over; Rent is behind, because it is not paid yet"
 echo "    Budget      three funds are waiting on this month's set-aside"
 echo "    Inbox       4 things to categorize"
 echo "    Expenses    $TXNS receipts, one of them itemized across two splits"
 echo
 
-[ $BUILD_ONLY -eq 1 ] && { echo "==> built. PACC_DB=$DEMO_DB"; exit 0; }
+[ $BUILD_ONLY -eq 1 ] && { echo "==> built. RAVEN_DB=$DEMO_DB"; exit 0; }
 
 case "$DEVICE" in
   linux)
     echo "==> running on the Linux desktop"
     # The flag makes this build the demo app: its own GTK application id and
     # window title (linux/CMakeLists.txt), and its own data directory, which
-    # it never shares with the real app. It reads $PACC_DEMO_DB and not
-    # $PACC_DB — that one names the real books, and may well be exported in
+    # it never shares with the real app. It reads $RAVEN_DEMO_DB and not
+    # $RAVEN_DB — that one names the real books, and may well be exported in
     # the shell this runs from — so pointing it at the database built above is
     # still one variable and no code.
-    cd "$REPO/app" && PACC_DEMO_DB="$DEMO_DB" exec flutter run -d linux --dart-define=PACC_DEMO=true
+    cd "$REPO/app" && RAVEN_DEMO_DB="$DEMO_DB" exec flutter run -d linux --dart-define=RAVEN_DEMO=true
     ;;
   android)
-    # Mobile ignores $PACC_DB and $PACC_DEMO_DB — it asks Android for its own
+    # Mobile ignores $RAVEN_DB and $RAVEN_DEMO_DB — it asks Android for its own
     # support directory (`appData` in main.dart) — so the only way in is to
     # put the file where the app will look. `run-as` is what makes that legal
     # on a debug build. That directory is the demo package's, so the real app
@@ -297,7 +305,7 @@ case "$DEVICE" in
     SERIAL="$(adb devices | awk '$2=="device"{print $1; exit}')"
     [ -n "$SERIAL" ] || { echo "no authorized android device; check the phone for the USB dialog" >&2; exit 1; }
     echo "==> installing the app on $SERIAL"
-    ( cd "$REPO/app" && flutter build apk --debug --dart-define=PACC_DEMO=true )
+    ( cd "$REPO/app" && flutter build apk --debug --dart-define=RAVEN_DEMO=true )
     APK="$REPO/app/build/app/outputs/flutter-apk/app-debug.apk"
 
     # Ask the APK what it is before it goes anywhere near the phone. Everything
@@ -313,15 +321,15 @@ case "$DEVICE" in
     adb -s "$SERIAL" install -r "$APK"
 
     # Ship one checkpointed file. `backup` is VACUUM INTO, which folds the WAL
-    # in — copying pacc.db alone would land a database missing its most recent
+    # in — copying raven.db alone would land a database missing its most recent
     # commits, and leaving the old -wal beside a new file is how you get
     # "database disk image is malformed".
     echo "==> pushing the demo database"
     rm -f "$DEMO_DIR/push.db"
-    pacc backup --to "$DEMO_DIR/push.db" >/dev/null
+    raven backup --to "$DEMO_DIR/push.db" >/dev/null
     adb -s "$SERIAL" shell am force-stop "$ANDROID_PKG"
-    adb -s "$SERIAL" push "$DEMO_DIR/push.db" /data/local/tmp/pacc.db >/dev/null
-    adb -s "$SERIAL" shell chmod 666 /data/local/tmp/pacc.db
+    adb -s "$SERIAL" push "$DEMO_DIR/push.db" /data/local/tmp/raven.db >/dev/null
+    adb -s "$SERIAL" shell chmod 666 /data/local/tmp/raven.db
     # One quoted string, because `adb shell` joins its arguments and the
     # device's shell splits them again — an inner `sh -c '...'` passed as
     # separate words arrives as separate words, and the copy silently does not
@@ -330,11 +338,14 @@ case "$DEVICE" in
     # Deleting the old -wal and -shm is load-bearing: a write-ahead log left
     # beside a database it does not belong to is how you get "database disk
     # image is malformed" on launch.
-    adb -s "$SERIAL" shell "run-as $ANDROID_PKG sh -c 'rm -f files/pacc.db files/pacc.db-wal files/pacc.db-shm && cp /data/local/tmp/pacc.db files/pacc.db && chmod 600 files/pacc.db'" 
-    adb -s "$SERIAL" shell rm -f /data/local/tmp/pacc.db
+    #
+    # `files` does not exist until the app has run once, so a fresh install
+    # needs it made.
+    adb -s "$SERIAL" shell "run-as $ANDROID_PKG sh -c 'mkdir -p files && rm -f files/raven.db files/raven.db-wal files/raven.db-shm && cp /data/local/tmp/raven.db files/raven.db && chmod 600 files/raven.db'" 
+    adb -s "$SERIAL" shell rm -f /data/local/tmp/raven.db
 
     # adb exits 0 whatever happened on the far end, so ask the device.
-    LANDED="$(adb -s "$SERIAL" shell "run-as $ANDROID_PKG sh -c 'wc -c < files/pacc.db'" | tr -d '\r\n ')"
+    LANDED="$(adb -s "$SERIAL" shell "run-as $ANDROID_PKG sh -c 'wc -c < files/raven.db'" | tr -d '\r\n ')"
     EXPECTED="$(wc -c < "$DEMO_DIR/push.db" | tr -d ' ')"
     [ "$LANDED" = "$EXPECTED" ] || {
       echo "the database did not land: device has ${LANDED:-nothing}, expected $EXPECTED bytes" >&2

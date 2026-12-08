@@ -1,10 +1,10 @@
 //! The budget, for one month.
 
-use accounting_core::domain::budget_calc::OnTrack;
-use accounting_core::domain::budget_calc::Period;
-use accounting_core::repo::budgets::BudgetLineRecord;
-use accounting_core::service::budgets;
-use accounting_core::{CategoryId, Money, YearMonth};
+use raven_core::domain::budget_calc::OnTrack;
+use raven_core::domain::budget_calc::Period;
+use raven_core::repo::budgets::BudgetLineRecord;
+use raven_core::service::budgets;
+use raven_core::{CategoryId, Money, YearMonth};
 
 use crate::api::db;
 use crate::error::to_message;
@@ -119,10 +119,14 @@ pub async fn budget_status(month: String) -> Result<Vec<BudgetRowDto>, String> {
                 spent_this_month: row.spent_this_month.cents(),
                 group_is_obligation: row.group_is_obligation,
                 contributed_this_month: row.contributed_this_month.map(|m| m.cents()),
-                is_sinking_fund: row
-                    .line
-                    .as_ref()
-                    .is_some_and(|l| !matches!(l.period, Period::Monthly)),
+                // Saved into rather than paid from: longer than a month, and
+                // not a bill. A yearly bill is paid a month at a time through
+                // its expenses, so there is nothing to record as set aside.
+                is_sinking_fund: !row.group_is_obligation
+                    && row
+                        .line
+                        .as_ref()
+                        .is_some_and(|l| !matches!(l.period, Period::Monthly)),
                 funding: funding.to_string(),
                 funding_by,
             }
@@ -259,3 +263,43 @@ pub async fn set_budget(
         closed_after: outcome.closed.map(|(_, last)| last.to_string()),
     })
 }
+
+/// Change a category's budget amount from `month` onward, keeping its period
+/// and carry-over — the "this month and future months" answer to a budget
+/// that turned out wrong. The months before keep the figure they had.
+pub async fn change_budget_amount(
+    category_id: i64,
+    amount_cents: i64,
+    month: String,
+) -> Result<(), String> {
+    let from: YearMonth = month.parse().map_err(to_message)?;
+    let db = db::locked()?;
+    budgets::change_budget_amount(
+        &db,
+        CategoryId::new(category_id),
+        from,
+        Money::from_cents(amount_cents),
+    )
+    .map(|_| ())
+    .map_err(to_message)
+}
+
+/// Set a category's budget for `month` alone; the months either side keep
+/// what they had. Monthly budgets only — the core says so when it is not.
+pub async fn set_budget_for_month(
+    category_id: i64,
+    amount_cents: i64,
+    month: String,
+) -> Result<(), String> {
+    let month: YearMonth = month.parse().map_err(to_message)?;
+    let db = db::locked()?;
+    budgets::set_budget_for_month(
+        &db,
+        CategoryId::new(category_id),
+        month,
+        Money::from_cents(amount_cents),
+    )
+    .map(|_| ())
+    .map_err(to_message)
+}
+
