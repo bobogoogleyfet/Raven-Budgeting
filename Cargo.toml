@@ -87,6 +87,15 @@ tempfile = "3.27"
 # ship the debug symbols of a bundled SQLite.
 strip = "symbols"
 
+# Full DWARF made target/ reach 16GB. Line tables still give file:line in
+# backtraces and panics; only stepping through locals in a debugger is lost.
+[profile.dev]
+debug = "line-tables-only"
+
+# Nobody debugs into dependencies, so they carry no debug info at all.
+[profile.dev.package."*"]
+debug = false
+
 # Bundled SQLite is C; compiling it unoptimized makes debug test runs crawl.
 [profile.dev.package.libsqlite3-sys]
 opt-level = 2
