@@ -643,7 +643,8 @@ class _Legend extends StatelessWidget {
     // A fund says only what was put in and how far behind its goal it is.
     if (columns < 2 || row.isFund) return null;
     final parts = [
-      if (row.isMultiMonth) '${row.monthsRemaining} mo cycle',
+      // No cycle length: "9 mo cycle" is a line about how a budget is
+      // scheduled, not about the money, and the home page has no room for it.
       // Nothing here says "behind" unless it is a bill, and a bill says it in
       // its figure or a line of its own, not small print.
       if (row.funding == 'ahead') 'ahead ${formatMoney(row.fundingBy)}',

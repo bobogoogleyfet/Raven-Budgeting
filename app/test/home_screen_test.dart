@@ -192,7 +192,7 @@ void main() {
     expect(find.textContaining('behind'), findsNothing);
   });
 
-  testWidgets('a longer cycle says so, so "left" is not misread', (tester) async {
+  testWidgets('a longer cycle does not add a line about it', (tester) async {
     await pump(tester, budget: [
       budgeted(
         'Car Insurance',
@@ -203,7 +203,7 @@ void main() {
       ),
     ]);
 
-    expect(find.textContaining('12 mo cycle'), findsOneWidget);
+    expect(find.textContaining('cycle'), findsNothing);
   });
 
   testWidgets('the middle leads with spent out of everything budgeted',
@@ -726,6 +726,14 @@ void main() {
 
     testWidgets('says nothing of a cycle, even with room for it',
         (tester) async {
+      // Nor does a sinking fund nobody has called a fund, which reads as a
+      // limit.
+      await pump(tester, width: 1400, budget: [
+        budgeted('Car Repair', budget: 120000, spent: 0, remaining: 120000,
+            monthsRemaining: 9),
+      ]);
+      expect(find.textContaining('cycle'), findsNothing);
+
       await pump(tester, width: 1400, budget: [
         budgeted('Vacation', kind: 'fund', budget: 200000, spent: 20000,
             remaining: 180000, monthsRemaining: 9),
