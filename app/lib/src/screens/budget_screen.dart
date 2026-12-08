@@ -352,7 +352,7 @@ class _BudgetLine extends StatelessWidget {
       // useful sentence is simply what has gone out of it.
       'on track' => 'spent ${formatMoney(row.spentThisMonth)}',
       'behind' when !row.groupIsObligation =>
-        'spent ${formatMoney(row.spentThisMonth)}, ${formatMoney(row.fundingBy)} left',
+        'spent ${formatMoney(row.spentThisMonth)}, ${formatMoney(row.fundingBy)} remaining',
       'ahead' when !row.groupIsObligation => 'spent ${formatMoney(row.spentThisMonth)}',
       final other => '$other ${formatMoney(row.fundingBy)}',
     };
@@ -401,7 +401,7 @@ class _BudgetLine extends StatelessWidget {
                   _Cell(label: 'Per month', amount: row.perMonth),
                   _Cell(label: 'Funded', amount: row.funded),
                   _Cell(label: 'Spent (cycle)', amount: row.spentCycle),
-                  _Cell(label: 'Left', amount: row.remaining),
+                  _Cell(label: 'Remaining', amount: row.remaining),
                   // Positive and unsigned, and an em dash rather than $0.00:
                   // zero over budget is not a figure, it is the absence of one.
                   _Cell(
@@ -425,7 +425,7 @@ class _BudgetLine extends StatelessWidget {
                 children: [
                   // First and heaviest. "How much is left" is the question the
                   // screen gets opened for; the rest is what the answer means.
-                  _Figure(label: 'Left', amount: row.remaining, strong: true),
+                  _Figure(label: 'Remaining', amount: row.remaining, strong: true),
                   _Figure(label: 'Spent (cycle)', amount: row.spentCycle),
                   // Only where the cycle runs past the month, which is the
                   // only case where this is not the figure beside it again.
@@ -696,7 +696,7 @@ class _Totals extends StatelessWidget {
                       runSpacing: 2,
                       children: [
                         _Figure(
-                          label: 'Left',
+                          label: 'Remaining',
                           amount: data.remaining,
                           strong: true,
                         ),

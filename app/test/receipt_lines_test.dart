@@ -4,7 +4,7 @@ import 'package:app/src/receipt_lines.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 CategoryDto category(int id, String name) =>
-    CategoryDto(id: id, name: name, groupName: 'Frequent', isBudgeted: true);
+    CategoryDto(id: id, name: name, groupName: 'Frequent', isBudgeted: true, kind: 'limit');
 
 final groceries = category(1, 'Groceries');
 final household = category(3, 'Household');

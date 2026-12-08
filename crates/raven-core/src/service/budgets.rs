@@ -40,6 +40,7 @@ use crate::error::Result;
 use crate::ids::{BudgetLineId, CategoryId};
 use crate::money::Money;
 use crate::repo::budgets::{self, BudgetLineRecord, Superseded};
+use crate::repo::categories::BudgetKind;
 use crate::repo::{categories, transactions};
 use crate::time::{MonthRange, YearMonth};
 
@@ -77,6 +78,8 @@ pub struct CategoryBudgetStatus {
     /// decided once, in the data, rather than by each screen guessing from a
     /// group's name.
     pub group_is_obligation: bool,
+    /// A limit, a bill or a fund. See `012_category_kind.sql`.
+    pub kind: BudgetKind,
 }
 
 impl CategoryBudgetStatus {
@@ -85,6 +88,16 @@ impl CategoryBudgetStatus {
     pub fn qualified_name(&self) -> String {
         format!("{}/{}", self.group_name, self.category_name)
     }
+}
+
+/// Whether money put into a category is what is filed under it.
+///
+/// A bill is paid through its expenses, and so is a fund: putting $200 toward
+/// a holiday is entered like any other expense, filed under the fund, so what
+/// has been filed there this cycle *is* what has been saved toward its goal.
+/// Anything else is spent from, and its funding is its schedule.
+fn funded_by_what_is_filed(category: &categories::Category) -> bool {
+    category.group_is_obligation || category.kind == BudgetKind::Fund
 }
 
 /// Live spending for one category, month by month.
@@ -157,7 +170,7 @@ pub fn budget_status(db: &Db, as_of: YearMonth) -> Result<Vec<CategoryBudgetStat
             // expense under it. Anything else that runs longer than a month is
             // a sinking fund, funded by what is recorded as saved.
             let status = line.as_ref().map(|line| {
-                if category.group_is_obligation {
+                if funded_by_what_is_filed(&category) {
                     funded_by_spending(line, &spent, &adjusted, as_of)
                 } else {
                     funded_balance(line, &saved, &spent, &adjusted, as_of)
@@ -170,6 +183,7 @@ pub fn budget_status(db: &Db, as_of: YearMonth) -> Result<Vec<CategoryBudgetStat
                 group_name: category.group_name,
                 contributed_this_month,
                 group_is_obligation: category.group_is_obligation,
+                kind: category.kind,
                 line,
                 status,
                 spent_this_month,
@@ -236,6 +250,7 @@ pub fn budget_status_for(
     let spent = spend_by_month(db, category_id, window)?;
     let adjusted = budgets::adjustments_for(db, category_id, window)?;
     let saved = budgets::contributions_for(db, category_id, window)?;
+    let by_filing = funded_by_what_is_filed(&category);
 
     Ok(CategoryBudgetStatus {
         category_id,
@@ -243,10 +258,11 @@ pub fn budget_status_for(
         group_name: category.group_name,
         contributed_this_month: saved.get(&as_of).copied(),
         group_is_obligation: category.group_is_obligation,
+        kind: category.kind,
         spent_this_month: spent.get(&as_of).copied().unwrap_or(Money::ZERO),
         // The same rule as `budget_status`: a bill is paid from its expenses.
         status: line.as_ref().map(|line| {
-            if category.group_is_obligation {
+            if by_filing {
                 funded_by_spending(line, &spent, &adjusted, as_of)
             } else {
                 funded_balance(line, &saved, &spent, &adjusted, as_of)

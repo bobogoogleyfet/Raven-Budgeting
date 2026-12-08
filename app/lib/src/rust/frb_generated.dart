@@ -75,7 +75,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.12.0';
 
   @override
-  int get rustContentHash => 1334689199;
+  int get rustContentHash => -1878835349;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -245,6 +245,7 @@ abstract class RustLibApi extends BaseApi {
     required int amountCents,
     required String period,
     int? everyNMonths,
+    String? dueDate,
     required String month,
     required bool rollover,
   });
@@ -253,6 +254,11 @@ abstract class RustLibApi extends BaseApi {
     required int categoryId,
     required int amountCents,
     required String month,
+  });
+
+  Future<void> crateApiCategoriesSetCategoryKind({
+    required int categoryId,
+    required String kind,
   });
 
   Future<void> crateApiEntrySetHomeLocation({
@@ -1734,6 +1740,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required int amountCents,
     required String period,
     int? everyNMonths,
+    String? dueDate,
     required String month,
     required bool rollover,
   }) {
@@ -1745,6 +1752,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_CastedPrimitive_i_64(amountCents, serializer);
           sse_encode_String(period, serializer);
           sse_encode_opt_box_autoadd_u_32(everyNMonths, serializer);
+          sse_encode_opt_String(dueDate, serializer);
           sse_encode_String(month, serializer);
           sse_encode_bool(rollover, serializer);
           pdeCallFfi(
@@ -1764,6 +1772,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           amountCents,
           period,
           everyNMonths,
+          dueDate,
           month,
           rollover,
         ],
@@ -1779,6 +1788,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       "amountCents",
       "period",
       "everyNMonths",
+      "dueDate",
       "month",
       "rollover",
     ],
@@ -1822,6 +1832,41 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<void> crateApiCategoriesSetCategoryKind({
+    required int categoryId,
+    required String kind,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_CastedPrimitive_i_64(categoryId, serializer);
+          sse_encode_String(kind, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 50,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiCategoriesSetCategoryKindConstMeta,
+        argValues: [categoryId, kind],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiCategoriesSetCategoryKindConstMeta =>
+      const TaskConstMeta(
+        debugName: "set_category_kind",
+        argNames: ["categoryId", "kind"],
+      );
+
+  @override
   Future<void> crateApiEntrySetHomeLocation({
     required String name,
     String? areaCode,
@@ -1841,7 +1886,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 50,
+            funcId: 51,
             port: port_,
           );
         },
@@ -1878,7 +1923,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 51,
+            funcId: 52,
             port: port_,
           );
         },
@@ -1910,7 +1955,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 52,
+            funcId: 53,
             port: port_,
           );
         },
@@ -1939,7 +1984,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 53,
+            funcId: 54,
             port: port_,
           );
         },
@@ -1966,7 +2011,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 54,
+            funcId: 55,
             port: port_,
           );
         },
@@ -1991,7 +2036,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_list_CastedPrimitive_i_64(parts, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 55)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 56)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_CastedPrimitive_i_64,
@@ -2027,7 +2072,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 56,
+            funcId: 57,
             port: port_,
           );
         },
@@ -2138,8 +2183,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BudgetRowDto dco_decode_budget_row_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 16)
-      throw Exception('unexpected arr length: expect 16 but see ${arr.length}');
+    if (arr.length != 18)
+      throw Exception('unexpected arr length: expect 18 but see ${arr.length}');
     return BudgetRowDto(
       categoryId: dco_decode_CastedPrimitive_i_64(arr[0]),
       categoryName: dco_decode_String(arr[1]),
@@ -2152,11 +2197,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       overspentBy: dco_decode_opt_CastedPrimitive_i_64(arr[8]),
       spentThisMonth: dco_decode_CastedPrimitive_i_64(arr[9]),
       groupIsObligation: dco_decode_bool(arr[10]),
-      contributedThisMonth: dco_decode_opt_CastedPrimitive_i_64(arr[11]),
-      isSinkingFund: dco_decode_bool(arr[12]),
-      funding: dco_decode_String(arr[13]),
-      fundingBy: dco_decode_CastedPrimitive_i_64(arr[14]),
-      monthsRemaining: dco_decode_opt_box_autoadd_u_32(arr[15]),
+      kind: dco_decode_String(arr[11]),
+      dueDate: dco_decode_opt_String(arr[12]),
+      contributedThisMonth: dco_decode_opt_CastedPrimitive_i_64(arr[13]),
+      isSinkingFund: dco_decode_bool(arr[14]),
+      funding: dco_decode_String(arr[15]),
+      fundingBy: dco_decode_CastedPrimitive_i_64(arr[16]),
+      monthsRemaining: dco_decode_opt_box_autoadd_u_32(arr[17]),
     );
   }
 
@@ -2180,13 +2227,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   CategoryDto dco_decode_category_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 4)
-      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
     return CategoryDto(
       id: dco_decode_CastedPrimitive_i_64(arr[0]),
       name: dco_decode_String(arr[1]),
       groupName: dco_decode_String(arr[2]),
       isBudgeted: dco_decode_bool(arr[3]),
+      kind: dco_decode_String(arr[4]),
     );
   }
 
@@ -2818,6 +2866,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_overspentBy = sse_decode_opt_CastedPrimitive_i_64(deserializer);
     var var_spentThisMonth = sse_decode_CastedPrimitive_i_64(deserializer);
     var var_groupIsObligation = sse_decode_bool(deserializer);
+    var var_kind = sse_decode_String(deserializer);
+    var var_dueDate = sse_decode_opt_String(deserializer);
     var var_contributedThisMonth = sse_decode_opt_CastedPrimitive_i_64(
       deserializer,
     );
@@ -2837,6 +2887,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       overspentBy: var_overspentBy,
       spentThisMonth: var_spentThisMonth,
       groupIsObligation: var_groupIsObligation,
+      kind: var_kind,
+      dueDate: var_dueDate,
       contributedThisMonth: var_contributedThisMonth,
       isSinkingFund: var_isSinkingFund,
       funding: var_funding,
@@ -2871,11 +2923,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_name = sse_decode_String(deserializer);
     var var_groupName = sse_decode_String(deserializer);
     var var_isBudgeted = sse_decode_bool(deserializer);
+    var var_kind = sse_decode_String(deserializer);
     return CategoryDto(
       id: var_id,
       name: var_name,
       groupName: var_groupName,
       isBudgeted: var_isBudgeted,
+      kind: var_kind,
     );
   }
 
@@ -3676,6 +3730,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_CastedPrimitive_i_64(self.overspentBy, serializer);
     sse_encode_CastedPrimitive_i_64(self.spentThisMonth, serializer);
     sse_encode_bool(self.groupIsObligation, serializer);
+    sse_encode_String(self.kind, serializer);
+    sse_encode_opt_String(self.dueDate, serializer);
     sse_encode_opt_CastedPrimitive_i_64(self.contributedThisMonth, serializer);
     sse_encode_bool(self.isSinkingFund, serializer);
     sse_encode_String(self.funding, serializer);
@@ -3704,6 +3760,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.name, serializer);
     sse_encode_String(self.groupName, serializer);
     sse_encode_bool(self.isBudgeted, serializer);
+    sse_encode_String(self.kind, serializer);
   }
 
   @protected

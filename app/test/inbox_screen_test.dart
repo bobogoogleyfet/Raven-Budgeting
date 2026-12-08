@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 CategoryDto category(int id, String name, String group) =>
-    CategoryDto(id: id, name: name, groupName: group, isBudgeted: true);
+    CategoryDto(id: id, name: name, groupName: group, isBudgeted: true, kind: 'limit');
 
 TxnSummary quickAdd(int id, {String? merchant, int total = 4218}) => TxnSummary(
       id: id,

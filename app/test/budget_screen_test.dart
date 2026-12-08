@@ -142,7 +142,7 @@ Future<List<String>> pumpAt(
 /// Somewhere inside the line for category 1, rather than anywhere on screen.
 ///
 /// The bottom line carries the same words as the rows it sums, so an
-/// unqualified `find.text('Left')` matches two widgets and measures neither.
+/// unqualified `find.text('Remaining')` matches two widgets and measures neither.
 Finder inRow(String text) => find.descendant(
       of: find.byKey(const Key('budget-row-1')),
       matching: find.text(text),
@@ -262,7 +262,7 @@ void main() {
 
     // The footnote still uses the word, explaining why this row does not.
     expect(find.text(r'behind $495.37'), findsNothing);
-    expect(find.textContaining(r'$495.37 left'), findsOneWidget);
+    expect(find.textContaining(r'$495.37 remaining'), findsOneWidget);
     // One for this row's Over column and one for the table's bottom line:
     // being behind on funding is not being over budget, in either place.
     expect(find.text('—'), findsNWidgets(2));
@@ -313,7 +313,7 @@ void main() {
     // its own figures. Per month and Funded are what goes, and the editor
     // behind the row is where they were set in the first place.
     expect(find.text('Spent (cycle)'), findsNWidgets(2));
-    expect(find.text('Left'), findsNWidgets(2));
+    expect(find.text('Remaining'), findsNWidgets(2));
     expect(find.text('Per month'), findsNothing);
     expect(find.text('Funded'), findsNothing);
   });
@@ -472,7 +472,7 @@ void main() {
       expectLaidOutSeparately(
         tester,
         [
-          inRow('Left'),
+          inRow('Remaining'),
           inRow(r'$104.63'),
           inRow('Spent (cycle)'),
           inRow(r'$495.37'),
@@ -505,7 +505,7 @@ void main() {
       expectLaidOutSeparately(
         tester,
         [
-          inRow('Left'),
+          inRow('Remaining'),
           inRow(r'-$23.90'),
           inRow('Spent (cycle)'),
           inRow(r'$143.90'),
@@ -528,7 +528,7 @@ void main() {
         tester,
         [
           inTotals('Total of 2 categories'),
-          inTotals('Left'),
+          inTotals('Remaining'),
           inTotals(r'$209.26'),
           inTotals('Spent (cycle)'),
           inTotals(r'$990.74'),
@@ -553,7 +553,7 @@ void main() {
       'Per month',
       'Funded',
       'Spent (cycle)',
-      'Left',
+      'Remaining',
       'Over',
     ]) {
       expect(find.text(heading), findsOneWidget);
@@ -587,7 +587,7 @@ void main() {
                   id: 1,
                   name: 'Tithing',
                   groupName: 'Bills',
-                  isBudgeted: true,
+                  isBudgeted: true, kind: 'limit',
                 ),
               ],
               saveForMonth: (id, amount, month) async =>

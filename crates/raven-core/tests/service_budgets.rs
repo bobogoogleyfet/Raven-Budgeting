@@ -1049,3 +1049,99 @@ fn a_yearly_sinking_fund_outside_bills_is_still_funded_by_what_is_saved() {
     assert_eq!(status.funded_balance, m(-10_000));
     assert_eq!(status.on_track, OnTrack::Behind(m(20_000)));
 }
+
+// ---------------------------------------------------------------------------
+// Limit, bill or fund
+// ---------------------------------------------------------------------------
+
+use raven_core::repo::categories::BudgetKind;
+
+fn kind_of(db: &Db, name: &str) -> BudgetKind {
+    categories::resolve(db, name).expect("resolve").kind
+}
+
+#[test]
+fn a_category_nobody_has_classified_keeps_the_kind_it_always_had() {
+    let db = seeded_db();
+    // Owed through its group, else a limit. Never a fund: a sinking fund kept
+    // the old way is funded by its contributions, not by what is filed there.
+    assert_eq!(kind_of(&db, "Rent"), BudgetKind::Bill);
+    assert_eq!(kind_of(&db, "Car Repair"), BudgetKind::Limit);
+    assert_eq!(kind_of(&db, "Groceries"), BudgetKind::Limit);
+}
+
+#[test]
+fn a_chosen_kind_outranks_the_group() {
+    let db = seeded_db();
+    let groceries = cat(&db, "Groceries");
+    let rent = cat(&db, "Rent");
+    categories::set_kind(&db, groceries, BudgetKind::Bill).expect("bill");
+    categories::set_kind(&db, rent, BudgetKind::Limit).expect("limit");
+
+    assert_eq!(kind_of(&db, "Groceries"), BudgetKind::Bill);
+    assert_eq!(kind_of(&db, "Rent"), BudgetKind::Limit);
+    let groceries_row = categories::resolve(&db, "Groceries").expect("resolve");
+    assert!(groceries_row.group_is_obligation, "a bill is owed");
+    let rent_row = categories::resolve(&db, "Rent").expect("resolve");
+    assert!(!rent_row.group_is_obligation, "a limit is not");
+}
+
+#[test]
+fn a_fund_is_funded_by_what_is_filed_under_it_and_says_how_far_behind_it_is() {
+    let db = seeded_db();
+    let vacation = cat(&db, "Gifts");
+    categories::set_kind(&db, vacation, BudgetKind::Fund).expect("fund");
+    // $1,200 by the end of July next year: $100 a month from August.
+    let mut goal = record(
+        vacation,
+        Period::ByDate {
+            due: day("2027-07-31"),
+        },
+        (2026, 8),
+        120_000,
+    );
+    goal.rollover = false;
+    service::set_budget(&db, &goal).expect("goal");
+
+    spend_on(&db, "2026-08-05", vacation, 10_000);
+    spend_on(&db, "2026-09-12", vacation, 5_000);
+
+    let september = status_for(&db, vacation, ym(2026, 9));
+    let status = september.status.expect("budgeted");
+    // Put in: everything filed under it so far, not a balance drawn down by it.
+    assert_eq!(status.funded_balance, m(15_000));
+    // Two months in, $200 should be there; $150 is.
+    assert_eq!(status.on_track, OnTrack::Behind(m(5_000)));
+    assert_eq!(september.spent_this_month, m(5_000));
+    assert_eq!(september.kind, BudgetKind::Fund);
+}
+
+#[test]
+fn choosing_the_kind_a_category_already_has_is_not_an_edit() {
+    let db = seeded_db();
+    let groceries = cat(&db, "Groceries");
+    categories::set_kind(&db, groceries, BudgetKind::Limit).expect("first");
+    let logged = |db: &Db| -> i64 {
+        db.conn()
+            .query_row(
+                "SELECT count(*) FROM sync_change WHERE entity = 'category'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count")
+    };
+    let hlc = |db: &Db| -> String {
+        db.conn()
+            .query_row(
+                "SELECT hlc FROM sync_change WHERE entity = 'category'
+                  AND entity_uuid = (SELECT uuid FROM category WHERE id = ?1)",
+                [groceries.get()],
+                |r| r.get(0),
+            )
+            .expect("hlc")
+    };
+    let (count, before) = (logged(&db), hlc(&db));
+    categories::set_kind(&db, groceries, BudgetKind::Limit).expect("again");
+    assert_eq!(logged(&db), count);
+    assert_eq!(hlc(&db), before, "not stamped again");
+}

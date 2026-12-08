@@ -74,12 +74,16 @@ const MIGRATION_HASHES: &[(&str, &str)] = &[
         "011_sync_forwarding.sql",
         "acf9c58e9408a7756c50e34a4fb7993342e00a2b9341fc5fdf09c8f14c844d9a",
     ),
+    (
+        "012_category_kind.sql",
+        "8c1c63c90222a1db5d286e0ae93696310e2296acf5de31f73004f68ad5eac44a",
+    ),
 ];
 
 /// `PRAGMA user_version` after migrating. `migrate` sets it to
 /// the number of applied migrations, so this must track `MIGRATION_HASHES`.
 /// `raven doctor` prints it.
-const EXPECTED_USER_VERSION: i64 = 11;
+const EXPECTED_USER_VERSION: i64 = 12;
 
 fn sha256_hex(bytes: &str) -> String {
     let digest = Sha256::digest(bytes.as_bytes());

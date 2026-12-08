@@ -50,6 +50,10 @@ pub struct BudgetRowDto {
     /// merely available — rent versus groceries. Decides whether a shortfall
     /// is worded as being behind or as having money left.
     pub group_is_obligation: bool,
+    /// `limit`, `bill` or `fund`.
+    pub kind: String,
+    /// A fund's goal date, `YYYY-MM-DD`; `None` for anything else.
+    pub due_date: Option<String>,
     /// What was actually set aside this month, in cents. `None` means nothing
     /// has been recorded — which a sinking fund counts as nothing saved, and
     /// which the screen must tell apart from a recorded zero.
@@ -118,6 +122,11 @@ pub async fn budget_status(month: String) -> Result<Vec<BudgetRowDto>, String> {
                 months_remaining: row.status.as_ref().map(|s| s.months_remaining),
                 spent_this_month: row.spent_this_month.cents(),
                 group_is_obligation: row.group_is_obligation,
+                kind: row.kind.as_str().to_string(),
+                due_date: row.line.as_ref().and_then(|l| match l.period {
+                    Period::ByDate { due } => Some(due.to_string()),
+                    _ => None,
+                }),
                 contributed_this_month: row.contributed_this_month.map(|m| m.cents()),
                 // Saved into rather than paid from: longer than a month, and
                 // not a bill. A yearly bill is paid a month at a time through
@@ -222,7 +231,9 @@ pub struct SupersededDto {
 /// opened. A budget is a historical record rather than a setting, which is why
 /// last year's figures do not move when this year's changes.
 ///
-/// `every_n_months` is read only when `period` is `everyN`. An unknown period
+/// `every_n_months` is read only when `period` is `everyN`, and `due_date`
+/// (`YYYY-MM-DD`) only when it is `byDate`: a fund's goal, saved toward from
+/// `month` until then. An unknown period
 /// is refused rather than defaulted: a budget silently landing on the wrong
 /// schedule is a number nobody checks again.
 pub async fn set_budget(
@@ -230,6 +241,7 @@ pub async fn set_budget(
     amount_cents: i64,
     period: String,
     every_n_months: Option<u32>,
+    due_date: Option<String>,
     month: String,
     rollover: bool,
 ) -> Result<SupersededDto, String> {
@@ -239,6 +251,12 @@ pub async fn set_budget(
         "everyN" => Period::EveryNMonths(
             every_n_months.ok_or_else(|| "every-n needs a number of months".to_string())?,
         ),
+        "byDate" => Period::ByDate {
+            due: due_date
+                .ok_or_else(|| "a goal needs a date".to_string())?
+                .parse()
+                .map_err(|_| "the goal date is not a date".to_string())?,
+        },
         other => return Err(format!("{other} is not a budget period")),
     };
     let period_start: YearMonth = month.parse().map_err(to_message)?;
@@ -302,4 +320,3 @@ pub async fn set_budget_for_month(
     .map(|_| ())
     .map_err(to_message)
 }
-

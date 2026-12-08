@@ -15,7 +15,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 CategoryDto category(int id, String name) =>
-    CategoryDto(id: id, name: name, groupName: 'Frequent', isBudgeted: true);
+    CategoryDto(id: id, name: name, groupName: 'Frequent', isBudgeted: true, kind: 'limit');
 
 Preview preview({
   List<PreviewRow> rows = const [],

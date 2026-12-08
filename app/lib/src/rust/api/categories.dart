@@ -39,6 +39,13 @@ Future<CategoryDto> createCategory({
 Future<CategoryGroupDto> createCategoryGroup({required String name}) =>
     RustLib.instance.api.crateApiCategoriesCreateCategoryGroup(name: name);
 
+/// Record what a category's budget is: `limit`, `bill` or `fund`.
+Future<void> setCategoryKind({required int categoryId, required String kind}) =>
+    RustLib.instance.api.crateApiCategoriesSetCategoryKind(
+      categoryId: categoryId,
+      kind: kind,
+    );
+
 /// One row of the category list.
 ///
 /// Flattens the core's `Category` to what a picker needs, so the two
@@ -54,16 +61,24 @@ class CategoryDto {
   final String groupName;
   final bool isBudgeted;
 
+  /// `limit`, `bill` or `fund`: what a budget here is.
+  final String kind;
+
   const CategoryDto({
     required this.id,
     required this.name,
     required this.groupName,
     required this.isBudgeted,
+    required this.kind,
   });
 
   @override
   int get hashCode =>
-      id.hashCode ^ name.hashCode ^ groupName.hashCode ^ isBudgeted.hashCode;
+      id.hashCode ^
+      name.hashCode ^
+      groupName.hashCode ^
+      isBudgeted.hashCode ^
+      kind.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -73,7 +88,8 @@ class CategoryDto {
           id == other.id &&
           name == other.name &&
           groupName == other.groupName &&
-          isBudgeted == other.isBudgeted;
+          isBudgeted == other.isBudgeted &&
+          kind == other.kind;
 }
 
 /// One of the groups a category can belong to.

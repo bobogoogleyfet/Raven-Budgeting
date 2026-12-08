@@ -41,10 +41,14 @@ pub struct Category {
     /// one. Mutually exclusive with [`Self::uses_food_rate`]; resolved into a
     /// single [`RateClass`](crate::domain::tax::RateClass) before use.
     pub uses_restaurant_rate: bool,
-    /// Whether this category's *group* holds money that is owed rather than
-    /// merely available. Carried down from the group so a caller deciding how
-    /// to word a shortfall does not need a second lookup.
+    /// Whether money budgeted here is owed rather than merely available: the
+    /// category's own [`BudgetKind`] when one was chosen, its group's (007)
+    /// otherwise. Carried down so a caller deciding how to word a shortfall
+    /// does not need a second lookup.
     pub group_is_obligation: bool,
+    /// What a budget here is. Chosen in the budget editor, or inferred as it
+    /// always was for a category nobody has chosen one for. See 012.
+    pub kind: BudgetKind,
     /// Whether the amount entered for this category is a pre-tax subtotal.
     ///
     /// False for rent, bills and fuel: what the user types there is what they
@@ -53,6 +57,44 @@ pub struct Category {
     pub default_rollover: bool,
     pub sort_order: i64,
     pub archived: bool,
+}
+
+/// What a category's budget is. See `012_category_kind.sql`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BudgetKind {
+    /// A spending cap; what is left does not carry into next month.
+    Limit,
+    /// Money owed: "behind" until a payment is filed against it.
+    Bill,
+    /// Saved into: what is left carries forward, and spending draws it down.
+    Fund,
+}
+
+impl BudgetKind {
+    /// The stored form.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BudgetKind::Limit => "limit",
+            BudgetKind::Bill => "bill",
+            BudgetKind::Fund => "fund",
+        }
+    }
+}
+
+impl std::str::FromStr for BudgetKind {
+    type Err = CoreError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "limit" => Ok(BudgetKind::Limit),
+            "bill" => Ok(BudgetKind::Bill),
+            "fund" => Ok(BudgetKind::Fund),
+            other => Err(CoreError::Invalid(format!(
+                "{other} is not a kind of budget; it is a limit, a bill or a fund"
+            ))),
+        }
+    }
 }
 
 /// A group of categories — one level of nesting, never two.
@@ -85,7 +127,13 @@ const SELECT_CATEGORY: &str = "SELECT c.id, c.uuid, c.group_id, g.name, c.name, 
                                       c.uses_restaurant_rate, c.taxable,
                                       c.default_rollover,
                                       c.sort_order, c.archived_at IS NOT NULL,
-                                      g.is_obligation
+                                      CASE c.kind WHEN 'bill' THEN 1
+                                                  WHEN 'limit' THEN 0
+                                                  WHEN 'fund' THEN 0
+                                                  ELSE g.is_obligation END,
+                                      CASE WHEN c.kind IS NOT NULL THEN c.kind
+                                           WHEN g.is_obligation THEN 'bill'
+                                           ELSE 'limit' END
                                  FROM category c
                                  JOIN category_group g ON g.id = c.group_id";
 
@@ -109,6 +157,16 @@ fn map_category(row: &Row<'_>) -> rusqlite::Result<Category> {
         sort_order: row.get(11)?,
         archived: row.get(12)?,
         group_is_obligation: row.get(13)?,
+        kind: {
+            let text: String = row.get(14)?;
+            text.parse().map_err(|_| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    14,
+                    rusqlite::types::Type::Text,
+                    format!("unknown budget kind {text}").into(),
+                )
+            })?
+        },
     })
 }
 
@@ -439,6 +497,23 @@ pub fn archive(db: &Db, id: CategoryId) -> Result<()> {
                 updated_at  = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
           WHERE id = ?1",
         params![id],
+    )?;
+    Ok(())
+}
+
+/// Record what a category's budget is: a limit, a bill or a fund.
+///
+/// Skipped when it is already that, stored: the update trigger cannot tell a
+/// no-op from an edit, and every save of the budget editor would otherwise
+/// stamp the category into the sync log and outrank a rename made elsewhere.
+pub fn set_kind(db: &Db, id: CategoryId, kind: BudgetKind) -> Result<()> {
+    let _ = get(db, id)?;
+    db.conn().execute(
+        "UPDATE category
+            SET kind       = ?2,
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+          WHERE id = ?1 AND kind IS NOT ?2",
+        params![id, kind.as_str()],
     )?;
     Ok(())
 }

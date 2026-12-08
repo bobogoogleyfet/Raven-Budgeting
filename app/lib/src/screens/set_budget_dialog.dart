@@ -13,16 +13,53 @@ typedef BudgetSetter = Future<Superseded> Function({
   required BudgetPeriod period,
   required String month,
   bool rollover,
+  String? dueDate,
 });
 
-/// Set a category's budget.
+/// Records what a category's budget is: `limit`, `bill` or `fund`.
+typedef KindSetter = Future<void> Function(int categoryId, String kind);
+
+/// What a budget is. Stored on the category; see `012_category_kind.sql`.
+enum BudgetKind {
+  limit('limit', 'Limit'),
+  bill('bill', 'Bill'),
+  fund('fund', 'Fund');
+
+  const BudgetKind(this.wire, this.label);
+
+  final String wire;
+  final String label;
+
+  static BudgetKind of(String wire) =>
+      values.firstWhere((k) => k.wire == wire, orElse: () => limit);
+}
+
+/// How far a limit or a bill reaches. A fund has neither: it has a goal and a
+/// date, and putting more in each month only gets there sooner.
+enum BudgetScope {
+  justThisMonth('Just this month'),
+  everyMonth('Every month');
+
+  const BudgetScope(this.label);
+
+  final String label;
+}
+
+/// The value of the "Add new…" entry at the top of the category list.
+const int _addNew = -1;
+
+/// The value of the rule under it. Never selectable.
+const int _rule = -2;
+
+/// Set a category's budget, top to bottom: the category, what kind of budget
+/// it is, the amount, then either how far it reaches or, for a fund, the date
+/// of its goal.
 ///
 /// # A budget is a historical record, not a setting
 ///
 /// Changing one does not rewrite what last year was budgeted at: the core
-/// closes the line that was in force and opens a new one from this month. That
-/// is why this dialog asks which month it starts from without making a fuss
-/// about it, and why the result says what it did.
+/// closes the line that was in force and opens a new one from this month, and
+/// the result says what it did.
 class SetBudgetDialog extends StatefulWidget {
   const SetBudgetDialog({
     super.key,
@@ -30,8 +67,10 @@ class SetBudgetDialog extends StatefulWidget {
     required this.month,
     this.save = setBudget,
     this.saveForMonth = setBudgetForMonth,
+    this.saveKind = setCategoryKind,
     this.initialCategoryId,
     this.canAddCategory = true,
+    this.now,
   });
 
   final List<CategoryDto> categories;
@@ -44,11 +83,16 @@ class SetBudgetDialog extends StatefulWidget {
   /// Sets a monthly budget for [month] alone, for "Just this month".
   final BudgetChange saveForMonth;
 
+  final KindSetter saveKind;
+
   final int? initialCategoryId;
 
-  /// Whether the category list can be added to from here. Off in tests that
-  /// are about budgets rather than about categories.
+  /// Whether the category list offers "Add new…". Off in tests that are about
+  /// budgets rather than about categories.
   final bool canAddCategory;
+
+  /// Today, for the earliest goal date; the clock's when not given.
+  final DateTime? now;
 
   @override
   State<SetBudgetDialog> createState() => _SetBudgetDialogState();
@@ -58,7 +102,13 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
   final TextEditingController _amount = TextEditingController();
   late int? _categoryId = widget.initialCategoryId;
   late List<CategoryDto> _categories = widget.categories;
+  late BudgetKind _kind = _kindOf(_categoryId);
   BudgetScope _scope = BudgetScope.everyMonth;
+  DateTime? _goalDate;
+
+  /// Bumped to rebuild the category field after "Add new…" is picked and
+  /// then cancelled, so it shows the category it had rather than the entry.
+  int _pickerGeneration = 0;
 
   bool _saving = false;
   String? _problem;
@@ -69,20 +119,67 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
     super.dispose();
   }
 
-  /// Add a category, and select it — nobody opens this to make a category and
-  /// then wants to go looking for it.
-  Future<void> _newCategory() async {
-    final created = await showDialog<CategoryDto>(
-      context: context,
-      builder: (context) => const NewCategoryDialog(),
-    );
-    if (created == null || !mounted) return;
+  BudgetKind _kindOf(int? id) {
+    for (final c in _categories) {
+      if (c.id == id) return BudgetKind.of(c.kind);
+    }
+    return BudgetKind.limit;
+  }
+
+  /// A category's name, alone unless another category shares it, when its
+  /// group is what tells them apart.
+  String _nameOf(CategoryDto category) {
+    final shared = _categories.where((c) => c.name == category.name).length > 1;
+    return shared ? '${category.name} (${category.groupName})' : category.name;
+  }
+
+  Future<void> _pick(int? id) async {
+    if (id == _addNew) {
+      final created = await showDialog<CategoryDto>(
+        context: context,
+        builder: (context) => const NewCategoryDialog(),
+      );
+      if (!mounted) return;
+      setState(() {
+        _pickerGeneration++;
+        if (created != null) {
+          _categories = [..._categories, created];
+          _categoryId = created.id;
+          _kind = BudgetKind.of(created.kind);
+          _problem = null;
+        }
+      });
+      return;
+    }
     setState(() {
-      _categories = [..._categories, created];
-      _categoryId = created.id;
+      _categoryId = id;
+      _kind = _kindOf(id);
       _problem = null;
     });
   }
+
+  Future<void> _chooseGoalDate() async {
+    final DateTime now = widget.now ?? DateTime.now();
+    final DateTime first = DateTime(now.year, now.month, now.day);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _goalDate ?? DateTime(first.year + 1, first.month, first.day),
+      firstDate: first,
+      lastDate: DateTime(first.year + 50),
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        _goalDate = picked;
+        _problem = null;
+      });
+    }
+  }
+
+  String? get _goalDateIso => _goalDate == null
+      ? null
+      : '${_goalDate!.year.toString().padLeft(4, '0')}-'
+          '${_goalDate!.month.toString().padLeft(2, '0')}-'
+          '${_goalDate!.day.toString().padLeft(2, '0')}';
 
   Future<void> _save() async {
     final int? categoryId = _categoryId;
@@ -97,14 +194,29 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
       setState(() => _problem = 'Enter an amount.');
       return;
     }
+    if (_kind == BudgetKind.fund && _goalDate == null) {
+      setState(() => _problem = 'Choose the date of the goal.');
+      return;
+    }
 
     setState(() {
       _saving = true;
       _problem = null;
     });
     try {
+      if (_kind != _kindOf(categoryId)) {
+        await widget.saveKind(categoryId, _kind.wire);
+      }
       final Superseded result;
-      if (_scope == BudgetScope.justThisMonth) {
+      if (_kind == BudgetKind.fund) {
+        result = await widget.save(
+          categoryId: categoryId,
+          amount: amount,
+          period: BudgetPeriod.byDate,
+          month: widget.month,
+          dueDate: _goalDateIso,
+        );
+      } else if (_scope == BudgetScope.justThisMonth) {
         await widget.saveForMonth(categoryId, amount, widget.month);
         result = Superseded(
           restated: false,
@@ -115,9 +227,7 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
         result = await widget.save(
           categoryId: categoryId,
           amount: amount,
-          period: _scope == BudgetScope.onceAYear
-              ? BudgetPeriod.yearly
-              : BudgetPeriod.monthly,
+          period: BudgetPeriod.monthly,
           month: widget.month,
         );
       }
@@ -135,104 +245,122 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final bool fund = _kind == BudgetKind.fund;
 
     return AlertDialog(
-      title: const Text('Set a budget'),
+      title: const Text('Set a Budget'),
       content: SizedBox(
         width: 420,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: DropdownButtonFormField<int>(
-                    initialValue: _categoryId,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Category',
-                      border: OutlineInputBorder(),
-                    ),
-                    hint: const Text('Choose a category…'),
-                    items: [
-                      for (final category in _categories)
-                        DropdownMenuItem<int>(
-                          value: category.id,
-                          child: Text(
-                            '${category.groupName} / ${category.name}',
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              DropdownButtonFormField<int>(
+                key: ValueKey('budget-category-$_pickerGeneration'),
+                initialValue: _categoryId,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Category',
+                  border: OutlineInputBorder(),
+                ),
+                hint: const Text('Choose a category…'),
+                items: [
+                  if (widget.canAddCategory) ...[
+                    DropdownMenuItem<int>(
+                      value: _addNew,
+                      child: Row(
+                        children: [
+                          Icon(Icons.add, size: 20, color: theme.colorScheme.primary),
+                          const SizedBox(width: 8),
+                          Text(
+                            'Add new…',
+                            style: TextStyle(color: theme.colorScheme.primary),
                           ),
-                        ),
-                    ],
-                    onChanged: (id) => setState(() => _categoryId = id),
-                  ),
-                ),
-                if (widget.canAddCategory) ...[
-                  const SizedBox(width: 8),
-                  // Here rather than only in some settings screen: the moment
-                  // you notice a category is missing is the moment you are
-                  // trying to budget for it.
-                  IconButton.filledTonal(
-                    onPressed: _newCategory,
-                    icon: const Icon(Icons.add),
-                    tooltip: 'New category',
-                  ),
+                        ],
+                      ),
+                    ),
+                    // Sets "Add new…" apart from the categories under it.
+                    const DropdownMenuItem<int>(
+                      value: _rule,
+                      enabled: false,
+                      child: Divider(height: 1),
+                    ),
+                  ],
+                  for (final category in _categories)
+                    DropdownMenuItem<int>(
+                      value: category.id,
+                      child: Text(_nameOf(category)),
+                    ),
                 ],
-              ],
-            ),
-            const SizedBox(height: 16),
-            CentsField(
-              controller: _amount,
-              autofocus: true,
-              label: 'Amount',
-              onSubmitted: (_) => _save(),
-            ),
-            const SizedBox(height: 16),
-            SegmentedButton<BudgetScope>(
-              key: const ValueKey('budget-scope'),
-              // The tick takes room three labels on a phone do not have, and
-              // the filled segment already says which is chosen.
-              showSelectedIcon: false,
-              segments: [
-                for (final scope in BudgetScope.values)
-                  ButtonSegment<BudgetScope>(
-                    value: scope,
-                    label: Text(scope.label, textAlign: TextAlign.center),
+                onChanged: _pick,
+              ),
+              const SizedBox(height: 16),
+              SegmentedButton<BudgetKind>(
+                key: const ValueKey('budget-kind'),
+                showSelectedIcon: false,
+                segments: [
+                  for (final kind in BudgetKind.values)
+                    ButtonSegment<BudgetKind>(value: kind, label: Text(kind.label)),
+                ],
+                selected: {_kind},
+                onSelectionChanged: (chosen) => setState(() {
+                  _kind = chosen.first;
+                  _problem = null;
+                }),
+              ),
+              const SizedBox(height: 16),
+              CentsField(
+                controller: _amount,
+                autofocus: true,
+                label: 'Amount',
+                onSubmitted: (_) => _save(),
+              ),
+              const SizedBox(height: 16),
+              if (fund)
+                InkWell(
+                  key: const ValueKey('budget-goal-date'),
+                  onTap: _chooseGoalDate,
+                  child: InputDecorator(
+                    decoration: const InputDecoration(
+                      labelText: 'Goal date',
+                      border: OutlineInputBorder(),
+                      suffixIcon: Icon(Icons.calendar_today_outlined),
+                    ),
+                    child: Text(
+                      _goalDate == null
+                          ? 'Choose a date'
+                          : MaterialLocalizations.of(context)
+                              .formatMediumDate(_goalDate!),
+                    ),
                   ),
-              ],
-              selected: {_scope},
-              onSelectionChanged: (chosen) =>
-                  setState(() => _scope = chosen.first),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              switch (_scope) {
-                BudgetScope.justThisMonth =>
-                  'Only ${monthLabel(widget.month)}. The months before and '
-                      'after keep the budget they had.',
-                BudgetScope.everyMonth =>
-                  'From ${monthLabel(widget.month)} onward. Earlier months '
-                      'keep the budget they had.',
-                // The whole bill, saved for in twelve parts — which is what
-                // keeps an annual insurance premium from wrecking one month.
-                BudgetScope.onceAYear =>
-                  'The whole year’s amount. It is saved for across twelve '
-                      r'months, so a $1,200 bill is about $100 a month.',
-              },
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-            if (_problem != null) ...[
-              const SizedBox(height: 12),
-              Text(
-                _problem!,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.error,
+                )
+              else
+                SegmentedButton<BudgetScope>(
+                  key: const ValueKey('budget-scope'),
+                  showSelectedIcon: false,
+                  segments: [
+                    for (final scope in BudgetScope.values)
+                      ButtonSegment<BudgetScope>(
+                        value: scope,
+                        label: Text(scope.label),
+                      ),
+                  ],
+                  selected: {_scope},
+                  onSelectionChanged: (chosen) =>
+                      setState(() => _scope = chosen.first),
                 ),
-              ),
+              if (_problem != null) ...[
+                const SizedBox(height: 12),
+                Text(
+                  _problem!,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.error,
+                  ),
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
       actions: [
@@ -242,23 +370,11 @@ class _SetBudgetDialogState extends State<SetBudgetDialog> {
         ),
         FilledButton(
           onPressed: _saving ? null : () => _save(),
-          child: const Text('Save budget'),
+          child: const Text('Save Budget'),
         ),
       ],
     );
   }
-}
-
-/// What a budget set here covers, left to right in the order of how far it
-/// reaches: one month, every month from this one, a yearly bill.
-enum BudgetScope {
-  justThisMonth('Just this month'),
-  everyMonth('Every month'),
-  onceAYear('Once a year');
-
-  const BudgetScope(this.label);
-
-  final String label;
 }
 
 /// What to say after a budget is set.

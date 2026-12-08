@@ -18,6 +18,7 @@ BudgetRow budgeted(
   int? contributedThisMonth,
   bool isSinkingFund = false,
   int? funded,
+  String kind = 'limit',
 }) =>
     BudgetRow(
       categoryId: 1,
@@ -37,6 +38,7 @@ BudgetRow budgeted(
       funding: funding,
       fundingBy: fromCore(fundingBy),
       monthsRemaining: monthsRemaining,
+      kind: kind,
     );
 
 const BudgetRow unbudgeted = BudgetRow(
@@ -144,7 +146,7 @@ void main() {
     ]);
 
     expect(find.text(r'$104.63'), findsOneWidget);
-    expect(find.text('left'), findsOneWidget);
+    expect(find.text('remaining'), findsOneWidget);
     expect(find.text('over'), findsNothing);
   });
 
@@ -161,7 +163,7 @@ void main() {
 
     expect(find.text(r'$23.90'), findsOneWidget);
     expect(find.text('over'), findsOneWidget);
-    expect(find.text('left'), findsNothing);
+    expect(find.text('remaining'), findsNothing);
 
     final BuildContext context = tester.element(find.text('over'));
     final Color expected = Theme.of(context).colorScheme.error;
@@ -185,7 +187,7 @@ void main() {
     ]);
 
     expect(find.text('over'), findsNothing);
-    expect(find.text('left'), findsOneWidget);
+    expect(find.text('remaining'), findsOneWidget);
     // Nor "behind": only a bill says that here.
     expect(find.textContaining('behind'), findsNothing);
   });
@@ -520,7 +522,7 @@ void main() {
 
       expect(find.text(r'$1,500.00'), findsWidgets);
       expect(find.text('behind'), findsOneWidget);
-      expect(find.text('left'), findsNothing);
+      expect(find.text('remaining'), findsNothing);
     });
 
     testWidgets('says paid once nothing is owed', (tester) async {
@@ -533,7 +535,7 @@ void main() {
       ]);
 
       expect(find.text('paid'), findsOneWidget);
-      expect(find.text('left'), findsNothing);
+      expect(find.text('remaining'), findsNothing);
       expect(find.text('behind'), findsNothing);
     });
   });
@@ -645,7 +647,7 @@ void main() {
       expect(find.text(r'/ $1,200.00'), findsOneWidget);
       expect(find.text('funded'), findsOneWidget);
       expect(find.textContaining('behind'), findsNothing);
-      expect(find.text('left'), findsNothing);
+      expect(find.text('remaining'), findsNothing);
     });
 
     testWidgets('and when a month was missed, how far behind it is',
@@ -680,6 +682,62 @@ void main() {
     ]);
 
     expect(find.textContaining('behind'), findsNothing);
-    expect(find.text('left'), findsOneWidget);
+    expect(find.text('remaining'), findsOneWidget);
+  });
+
+  group('a fund', () {
+    testWidgets('says what was put in this month, as funded, and how far '
+        'behind its goal it is', (tester) async {
+      await pump(tester, budget: [
+        budgeted(
+          'Vacation',
+          kind: 'fund',
+          budget: 200000,
+          spent: 20000,
+          remaining: 180000,
+          funding: 'behind',
+          fundingBy: 15000,
+          monthsRemaining: 12,
+        ),
+      ]);
+
+      expect(find.text('Vacation'), findsOneWidget);
+      expect(find.text(r'$200.00'), findsOneWidget);
+      expect(find.text('funded'), findsOneWidget);
+      expect(find.text(r'$150.00 behind'), findsOneWidget);
+
+      // Name on the left; the figure and its word on the right, in that
+      // order, with the behind line under the name.
+      final name = tester.getTopLeft(find.text('Vacation'));
+      final figure = tester.getTopLeft(find.text(r'$200.00'));
+      final word = tester.getTopLeft(find.text('funded'));
+      final behind = tester.getTopLeft(find.text(r'$150.00 behind'));
+      expect(name.dx, lessThan(figure.dx));
+      expect(figure.dx, lessThan(word.dx));
+      expect(behind.dy, greaterThan(name.dy));
+      expect(behind.dx, name.dx);
+    });
+
+    testWidgets('on track says nothing about being behind', (tester) async {
+      await pump(tester, budget: [
+        budgeted('Vacation', kind: 'fund', budget: 200000, spent: 20000,
+            remaining: 180000, monthsRemaining: 12),
+      ]);
+
+      expect(find.text('funded'), findsOneWidget);
+      expect(find.textContaining('behind'), findsNothing);
+    });
+
+    testWidgets('putting in more than the goal is not going over',
+        (tester) async {
+      await pump(tester, budget: [
+        budgeted('Vacation', kind: 'fund', budget: 10000, spent: 12000,
+            remaining: -2000, overspentBy: 2000, funding: 'ahead',
+            fundingBy: 2000),
+      ]);
+
+      expect(find.text('over'), findsNothing);
+      expect(find.text('funded'), findsOneWidget);
+    });
   });
 }

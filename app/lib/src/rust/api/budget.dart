@@ -66,7 +66,9 @@ Future<void> forgetContribution({
 /// opened. A budget is a historical record rather than a setting, which is why
 /// last year's figures do not move when this year's changes.
 ///
-/// `every_n_months` is read only when `period` is `everyN`. An unknown period
+/// `every_n_months` is read only when `period` is `everyN`, and `due_date`
+/// (`YYYY-MM-DD`) only when it is `byDate`: a fund's goal, saved toward from
+/// `month` until then. An unknown period
 /// is refused rather than defaulted: a budget silently landing on the wrong
 /// schedule is a number nobody checks again.
 Future<SupersededDto> setBudget({
@@ -74,6 +76,7 @@ Future<SupersededDto> setBudget({
   required int amountCents,
   required String period,
   int? everyNMonths,
+  String? dueDate,
   required String month,
   required bool rollover,
 }) => RustLib.instance.api.crateApiBudgetSetBudget(
@@ -81,6 +84,7 @@ Future<SupersededDto> setBudget({
   amountCents: amountCents,
   period: period,
   everyNMonths: everyNMonths,
+  dueDate: dueDate,
   month: month,
   rollover: rollover,
 );
@@ -159,6 +163,12 @@ class BudgetRowDto {
   /// is worded as being behind or as having money left.
   final bool groupIsObligation;
 
+  /// `limit`, `bill` or `fund`.
+  final String kind;
+
+  /// A fund's goal date, `YYYY-MM-DD`; `None` for anything else.
+  final String? dueDate;
+
   /// What was actually set aside this month, in cents. `None` means nothing
   /// has been recorded — which a sinking fund counts as nothing saved, and
   /// which the screen must tell apart from a recorded zero.
@@ -190,6 +200,8 @@ class BudgetRowDto {
     this.overspentBy,
     required this.spentThisMonth,
     required this.groupIsObligation,
+    required this.kind,
+    this.dueDate,
     this.contributedThisMonth,
     required this.isSinkingFund,
     required this.funding,
@@ -210,6 +222,8 @@ class BudgetRowDto {
       overspentBy.hashCode ^
       spentThisMonth.hashCode ^
       groupIsObligation.hashCode ^
+      kind.hashCode ^
+      dueDate.hashCode ^
       contributedThisMonth.hashCode ^
       isSinkingFund.hashCode ^
       funding.hashCode ^
@@ -232,6 +246,8 @@ class BudgetRowDto {
           overspentBy == other.overspentBy &&
           spentThisMonth == other.spentThisMonth &&
           groupIsObligation == other.groupIsObligation &&
+          kind == other.kind &&
+          dueDate == other.dueDate &&
           contributedThisMonth == other.contributedThisMonth &&
           isSinkingFund == other.isSinkingFund &&
           funding == other.funding &&

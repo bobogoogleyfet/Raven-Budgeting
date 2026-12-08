@@ -1,0 +1,31 @@
+-- 012_category_kind.sql — what a budget is: a limit, a bill or a fund.
+--
+-- SHIPPED MIGRATIONS ARE IMMUTABLE. See 001_init.sql.
+--
+-- # Why this exists
+--
+-- Until now the kind of a budget was inferred: owed if its *group* was marked
+-- as an obligation (007), saved into if it ran longer than a month. The
+-- budget editor now asks directly — Limit, Bill or Fund — and the answer is
+-- a fact about the category, so it is stored on the category.
+--
+--   limit  a spending cap; what is left does not carry into next month.
+--   bill   money owed; "behind" until a payment is filed against it.
+--   fund   saved toward a goal by a date; what is filed under it is what was
+--          put in, so it is never "over".
+--
+-- # Why nullable
+--
+-- NULL means "never chosen", and keeps the inference a database has always
+-- had: owed through the group, a limit otherwise. Never a fund: a sinking
+-- fund kept the old way is funded by recorded contributions, and reading
+-- what is filed under it as money put in would turn every withdrawal into a
+-- deposit. A backfill would have to write every category, and every one of
+-- those writes would be logged and synced as an edit made on this device
+-- today, outranking a rename made elsewhere yesterday. Adding a column fires
+-- no trigger.
+--
+-- A device that has not been updated receives this column in a synced
+-- category and ignores it, since it only writes columns it knows.
+ALTER TABLE category ADD COLUMN kind TEXT
+    CHECK (kind IS NULL OR kind IN ('limit', 'bill', 'fund'));

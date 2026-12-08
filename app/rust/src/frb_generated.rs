@@ -38,7 +38,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.12.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1334689199;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1878835349;
 
 // Section: executor
 
@@ -1806,6 +1806,7 @@ fn wire__crate__api__budget__set_budget_impl(
             let api_amount_cents = <i64>::sse_decode(&mut deserializer);
             let api_period = <String>::sse_decode(&mut deserializer);
             let api_every_n_months = <Option<u32>>::sse_decode(&mut deserializer);
+            let api_due_date = <Option<String>>::sse_decode(&mut deserializer);
             let api_month = <String>::sse_decode(&mut deserializer);
             let api_rollover = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
@@ -1817,6 +1818,7 @@ fn wire__crate__api__budget__set_budget_impl(
                             api_amount_cents,
                             api_period,
                             api_every_n_months,
+                            api_due_date,
                             api_month,
                             api_rollover,
                         )
@@ -1864,6 +1866,45 @@ fn wire__crate__api__budget__set_budget_for_month_impl(
                             api_month,
                         )
                         .await?;
+                        Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__categories__set_category_kind_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "set_category_kind",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_category_id = <i64>::sse_decode(&mut deserializer);
+            let api_kind = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, String>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::categories::set_category_kind(api_category_id, api_kind)
+                                .await?;
                         Ok(output_ok)
                     })()
                     .await,
@@ -2208,6 +2249,8 @@ impl SseDecode for crate::api::budget::BudgetRowDto {
         let mut var_overspentBy = <Option<i64>>::sse_decode(deserializer);
         let mut var_spentThisMonth = <i64>::sse_decode(deserializer);
         let mut var_groupIsObligation = <bool>::sse_decode(deserializer);
+        let mut var_kind = <String>::sse_decode(deserializer);
+        let mut var_dueDate = <Option<String>>::sse_decode(deserializer);
         let mut var_contributedThisMonth = <Option<i64>>::sse_decode(deserializer);
         let mut var_isSinkingFund = <bool>::sse_decode(deserializer);
         let mut var_funding = <String>::sse_decode(deserializer);
@@ -2225,6 +2268,8 @@ impl SseDecode for crate::api::budget::BudgetRowDto {
             overspent_by: var_overspentBy,
             spent_this_month: var_spentThisMonth,
             group_is_obligation: var_groupIsObligation,
+            kind: var_kind,
+            due_date: var_dueDate,
             contributed_this_month: var_contributedThisMonth,
             is_sinking_fund: var_isSinkingFund,
             funding: var_funding,
@@ -2261,11 +2306,13 @@ impl SseDecode for crate::api::categories::CategoryDto {
         let mut var_name = <String>::sse_decode(deserializer);
         let mut var_groupName = <String>::sse_decode(deserializer);
         let mut var_isBudgeted = <bool>::sse_decode(deserializer);
+        let mut var_kind = <String>::sse_decode(deserializer);
         return crate::api::categories::CategoryDto {
             id: var_id,
             name: var_name,
             group_name: var_groupName,
             is_budgeted: var_isBudgeted,
+            kind: var_kind,
         };
     }
 }
@@ -3102,12 +3149,15 @@ fn pde_ffi_dispatcher_primary_impl(
         49 => {
             wire__crate__api__budget__set_budget_for_month_impl(port, ptr, rust_vec_len, data_len)
         }
-        50 => wire__crate__api__entry__set_home_location_impl(port, ptr, rust_vec_len, data_len),
-        51 => wire__crate__api__sync__set_relay_phrase_impl(port, ptr, rust_vec_len, data_len),
-        52 => wire__crate__api__sync__set_relay_sync_impl(port, ptr, rust_vec_len, data_len),
-        53 => wire__crate__api__sync__sync_status_impl(port, ptr, rust_vec_len, data_len),
-        54 => wire__crate__api__sync__this_device_impl(port, ptr, rust_vec_len, data_len),
-        56 => wire__crate__api__transactions__transaction_totals_impl(
+        50 => {
+            wire__crate__api__categories__set_category_kind_impl(port, ptr, rust_vec_len, data_len)
+        }
+        51 => wire__crate__api__entry__set_home_location_impl(port, ptr, rust_vec_len, data_len),
+        52 => wire__crate__api__sync__set_relay_phrase_impl(port, ptr, rust_vec_len, data_len),
+        53 => wire__crate__api__sync__set_relay_sync_impl(port, ptr, rust_vec_len, data_len),
+        54 => wire__crate__api__sync__sync_status_impl(port, ptr, rust_vec_len, data_len),
+        55 => wire__crate__api__sync__this_device_impl(port, ptr, rust_vec_len, data_len),
+        57 => wire__crate__api__transactions__transaction_totals_impl(
             port,
             ptr,
             rust_vec_len,
@@ -3126,7 +3176,7 @@ fn pde_ffi_dispatcher_sync_impl(
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
         45 => wire__crate__api__entry__remainder_of_impl(ptr, rust_vec_len, data_len),
-        55 => wire__crate__api__entry__total_of_impl(ptr, rust_vec_len, data_len),
+        56 => wire__crate__api__entry__total_of_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -3188,6 +3238,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::budget::BudgetRowDto {
             self.overspent_by.into_into_dart().into_dart(),
             self.spent_this_month.into_into_dart().into_dart(),
             self.group_is_obligation.into_into_dart().into_dart(),
+            self.kind.into_into_dart().into_dart(),
+            self.due_date.into_into_dart().into_dart(),
             self.contributed_this_month.into_into_dart().into_dart(),
             self.is_sinking_fund.into_into_dart().into_dart(),
             self.funding.into_into_dart().into_dart(),
@@ -3241,6 +3293,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::categories::CategoryDto {
             self.name.into_into_dart().into_dart(),
             self.group_name.into_into_dart().into_dart(),
             self.is_budgeted.into_into_dart().into_dart(),
+            self.kind.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -3849,6 +3902,8 @@ impl SseEncode for crate::api::budget::BudgetRowDto {
         <Option<i64>>::sse_encode(self.overspent_by, serializer);
         <i64>::sse_encode(self.spent_this_month, serializer);
         <bool>::sse_encode(self.group_is_obligation, serializer);
+        <String>::sse_encode(self.kind, serializer);
+        <Option<String>>::sse_encode(self.due_date, serializer);
         <Option<i64>>::sse_encode(self.contributed_this_month, serializer);
         <bool>::sse_encode(self.is_sinking_fund, serializer);
         <String>::sse_encode(self.funding, serializer);
@@ -3876,6 +3931,7 @@ impl SseEncode for crate::api::categories::CategoryDto {
         <String>::sse_encode(self.name, serializer);
         <String>::sse_encode(self.group_name, serializer);
         <bool>::sse_encode(self.is_budgeted, serializer);
+        <String>::sse_encode(self.kind, serializer);
     }
 }
 

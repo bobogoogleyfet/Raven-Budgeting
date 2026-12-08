@@ -617,19 +617,24 @@ class _Legend extends StatelessWidget {
   static (Cents?, String?) _figure(BudgetRow row) {
     // With no budget, everything spent is over.
     if (!row.isBudgeted) return (row.spentThisMonth, 'over');
+    // A fund: what was put into it this month, filed under it.
+    if (row.isFund) return (row.spentThisMonth, 'funded');
     if (row.isOver) return (row.overspentBy!, 'over');
     if (_yearlyBill(row)) return (row.funded ?? zero, 'funded');
     if (_isBill(row)) {
       return row.funding == 'behind' ? (row.fundingBy, 'behind') : (null, 'paid');
     }
-    return (row.remaining!, 'left');
+    return (row.remaining!, 'remaining');
   }
 
   /// A yearly bill short of its schedule says by how much, on a line of its
   /// own and at every width: it is the one thing about the bill that needs
   /// doing something about.
+  ///
+  /// A fund says the same about its goal: how far short it is of where it
+  /// should be by now to get there by the goal date.
   static String? _behindLine(BudgetRow row) =>
-      _yearlyBill(row) && row.funding == 'behind'
+      (_yearlyBill(row) || row.isFund) && row.funding == 'behind'
           ? '${formatMoney(row.fundingBy)} behind'
           : null;
 
@@ -775,9 +780,9 @@ class _LegendRow extends StatelessWidget {
             if (word case final word?) ...[
               const SizedBox(width: 4),
               SizedBox(
-                // Wide enough for "behind" and "funded", so the words line up
-                // down the legend whichever each row says.
-                width: 48,
+                // Wide enough for "remaining", so the words line up down the
+                // legend whichever each row says.
+                width: 72,
                 child: Text(
                   word,
                   style: theme.textTheme.labelMedium?.copyWith(color: amountColour),

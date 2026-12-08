@@ -42,7 +42,7 @@ Future<List<Made>> pump(WidgetTester tester, {Object? error}) async {
               id: 99,
               name: name,
               groupName: groupId == 1 ? 'Bills' : 'Occasional',
-              isBudgeted: true,
+              isBudgeted: true, kind: 'limit',
             );
           },
         ),

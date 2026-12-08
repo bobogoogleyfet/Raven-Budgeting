@@ -87,7 +87,17 @@ class BudgetRow {
     required this.funding,
     required this.fundingBy,
     required this.monthsRemaining,
+    this.kind = 'limit',
+    this.dueDate,
   });
+
+  /// `limit`, `bill` or `fund`: what this budget is.
+  final String kind;
+
+  /// A fund's goal date, `YYYY-MM-DD`.
+  final String? dueDate;
+
+  bool get isFund => kind == 'fund';
 
   final int categoryId;
   final String categoryName;
@@ -133,7 +143,10 @@ class BudgetRow {
   /// A $900 rent line nobody has paid yet is behind on funding while having
   /// spent nothing at all, and labelling that "over budget" would flag every
   /// bill that is merely still due.
-  bool get isOver => (overspentBy?.value ?? 0) != 0;
+  ///
+  /// Never for a fund: what is filed under a fund is money put into it, and
+  /// putting in more than the goal is not overspending.
+  bool get isOver => !isFund && (overspentBy?.value ?? 0) != 0;
 
   /// A cycle longer than one month, so "left" is left of a year's bill rather
   /// than of this month's.
@@ -366,6 +379,8 @@ Future<List<BudgetRow>> budgetStatus(String month) async {
           funding: r.funding,
           fundingBy: fromCore(r.fundingBy),
           monthsRemaining: r.monthsRemaining,
+          kind: r.kind,
+          dueDate: r.dueDate,
         ),
       )
       .toList();
@@ -720,7 +735,10 @@ class Superseded {
 /// How often a budgeted amount comes due.
 enum BudgetPeriod {
   monthly('monthly', 'Every month'),
-  yearly('yearly', 'Once a year');
+  yearly('yearly', 'Once a year'),
+
+  /// A fund's goal: the amount, saved toward until a date.
+  byDate('byDate', 'By a goal date');
 
   const BudgetPeriod(this.wire, this.label);
 
@@ -738,6 +756,7 @@ Future<Superseded> setBudget({
   required BudgetPeriod period,
   required String month,
   bool rollover = false,
+  String? dueDate,
 }) async {
   final result = await _edit(
     rust_budget.setBudget(
@@ -745,6 +764,7 @@ Future<Superseded> setBudget({
       amountCents: amount.value,
       period: period.wire,
       everyNMonths: null,
+      dueDate: dueDate,
       month: month,
       rollover: rollover,
     ),
@@ -1154,3 +1174,8 @@ Future<String> normaliseRelayPhrase(String phrase) =>
 /// asked for whenever a claim is due, used for that one request and never
 /// kept, so the copy an older release left behind goes at start-up.
 Future<void> forgetRelayClaimKey() => rust_sync.forgetRelayClaimKey();
+
+/// Record what a category's budget is: `limit`, `bill` or `fund`.
+Future<void> setCategoryKind(int categoryId, String kind) => _edit(
+      rust_categories.setCategoryKind(categoryId: categoryId, kind: kind),
+    );

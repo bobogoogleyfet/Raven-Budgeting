@@ -115,6 +115,7 @@ fn rewind_to_008(db: &Db, first: &str) {
              ALTER TABLE sync_change DROP COLUMN written;
              ALTER TABLE sync_change DROP COLUMN via;
              ALTER TABLE sync_change DROP COLUMN received;
+             ALTER TABLE category DROP COLUMN kind;
              PRAGMA user_version = 8;"
         ))
         .expect("rewind to 008");
@@ -567,6 +568,7 @@ fn upgrading_records_which_versions_were_received_without_guessing_at_the_rest()
                  ALTER TABLE sync_change DROP COLUMN written;
                  ALTER TABLE sync_change DROP COLUMN via;
                  ALTER TABLE sync_change DROP COLUMN received;
+                 ALTER TABLE category DROP COLUMN kind;
                  PRAGMA user_version = 10;",
             )
             .expect("rewind to 010");

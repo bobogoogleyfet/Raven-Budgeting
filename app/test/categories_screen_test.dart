@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 CategoryDto category(String name, String group, {bool budgeted = true}) =>
-    CategoryDto(id: 1, name: name, groupName: group, isBudgeted: budgeted);
+    CategoryDto(id: 1, name: name, groupName: group, isBudgeted: budgeted, kind: 'limit');
 
 Future<void> pump(WidgetTester tester, CategoryLoader load) =>
     tester.pumpWidget(MaterialApp(home: Scaffold(body: CategoriesScreen(load: load))));

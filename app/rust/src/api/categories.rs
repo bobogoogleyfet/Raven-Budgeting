@@ -19,6 +19,8 @@ pub struct CategoryDto {
     pub name: String,
     pub group_name: String,
     pub is_budgeted: bool,
+    /// `limit`, `bill` or `fund`: what a budget here is.
+    pub kind: String,
 }
 
 /// Every category that is not archived, ordered by group, then by the group's
@@ -33,6 +35,7 @@ pub async fn list_categories() -> Result<Vec<CategoryDto>, String> {
             name: c.name,
             group_name: c.group_name,
             is_budgeted: c.is_budgeted,
+            kind: c.kind.as_str().to_string(),
         })
         .collect())
 }
@@ -83,6 +86,7 @@ pub async fn create_category(
         name: created.name,
         group_name: created.group_name,
         is_budgeted: created.is_budgeted,
+        kind: created.kind.as_str().to_string(),
     })
 }
 
@@ -99,4 +103,11 @@ pub async fn create_category_group(name: String) -> Result<CategoryGroupDto, Str
         name: created.name,
         is_hidden: created.is_hidden,
     })
+}
+
+/// Record what a category's budget is: `limit`, `bill` or `fund`.
+pub async fn set_category_kind(category_id: i64, kind: String) -> Result<(), String> {
+    let kind: categories::BudgetKind = kind.parse().map_err(to_message)?;
+    let db = db::locked()?;
+    categories::set_kind(&db, raven_core::CategoryId::new(category_id), kind).map_err(to_message)
 }
